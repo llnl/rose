@@ -327,28 +327,40 @@ namespace
   }
 #endif /* WITH_CUSTOM_LINKAGE_HANDLER */
 
+  const Sg_File_Info*
+  internalLinkageFileInfo(const SgLocatedNode& n, std::set<const SgLocatedNode*>& visited)
+  {
+    if (!visited.insert(&n).second)
+      return nullptr;
+
+    const Sg_File_Info* fi = n.get_file_info();
+    if (fi && !fi->isCompilerGenerated())
+    {
+      const std::string filename = fi->get_filenameString();
+      if (!filename.empty() && filename != "NULL_FILE" && filename != "compilerGenerated")
+        return fi;
+    }
+
+    // A canonical nondefining declaration may have a synthetic location.
+    // Prefer its definition before using enclosing source context. The visited
+    // set also handles self-links and cycles when neither has a usable file.
+    if (const SgDeclarationStatement* dcl = isSgDeclarationStatement(&n))
+      if (const SgDeclarationStatement* defining = dcl->get_definingDeclaration())
+        if (const Sg_File_Info* info = internalLinkageFileInfo(*defining, visited))
+          return info;
+
+    if (const SgLocatedNode* parent = isSgLocatedNode(n.get_parent()))
+      return internalLinkageFileInfo(*parent, visited);
+
+    return nullptr;
+  }
+
   std::string
   internalLinkageFromFile(const SgLocatedNode& n)
   {
-    sg::NotNull<const Sg_File_Info> fi = n.get_file_info();
-    std::string                     linkageCandidate = fi->get_filenameString();
-
-    if (linkageCandidate == "NULL_FILE")
-    {
-      if (const SgDeclarationStatement* dcl = isSgDeclarationStatement(&n))
-      {
-        // PP: For any declaration with internal linkage, a defining declaration
-        //     should be available..
-        if (const SgDeclarationStatement* defdcl = dcl->get_definingDeclaration())
-          return internalLinkageFromFile(*defdcl);
-      }
-    }
-
-    if (linkageCandidate.size() == 0)
-      return internalLinkageFromFile(SG_DEREF(isSgLocatedNode(n.get_parent())));
-
-    if (linkageCandidate != "NULL_FILE") // \pp todo revise
-      return rsa::mangleFilename(linkageCandidate);
+    std::set<const SgLocatedNode*> visited;
+    if (const Sg_File_Info* info = internalLinkageFileInfo(n, visited))
+      return rsa::mangleFilename(info->get_filenameString());
 
     msgWarn() << "mangling node with internal linkage w/o usable location info: " << n.class_name()
               << std::endl;
@@ -648,7 +660,12 @@ namespace
       void handle(const SgTypeNullptr&)           { res = mglNullptr; }
       // void handle(const SgTypeUnknown&)           { res = mglUnknownType; /*todo*/}
 
-      void handle(const SgDeclType& n)            { res = mangleType(n.get_base_type(), ctx.resetTypeFlags()); }
+      void handle(const SgDeclType& n)
+      {
+        // A resolved decltype is an alias: retain the caller's return-type
+        // and array-decay options when mangling its underlying type.
+        res = mangleType(n.get_base_type(), ctx);
+      }
 
       void handle(const SgTypedefType& n)
       {

@@ -1,5 +1,6 @@
 #include <sage3basic.h>
 #include <Rose/Source/Analysis/ItaniumMangling.h>
+#include <Rose/Diagnostics.h>
 
 #include <map>
 #include <algorithm>
@@ -80,9 +81,14 @@ constexpr const char* const ABI_TYPE_LONG           = "l";
 constexpr const char* const ABI_TYPE_UNSIGNED_LONG  = "m";
 constexpr const char* const ABI_TYPE_LONG_LONG      = "x";
 constexpr const char* const ABI_TYPE_UNSIGNED_LONG_LONG = "y";
+constexpr const char* const ABI_TYPE_SIGNED_INT128  = "n";
+constexpr const char* const ABI_TYPE_UNSIGNED_INT128 = "o";
 constexpr const char* const ABI_TYPE_FLOAT          = "f";
 constexpr const char* const ABI_TYPE_DOUBLE         = "d";
 constexpr const char* const ABI_TYPE_LONG_DOUBLE    = "e";
+constexpr const char* const ABI_TYPE_FLOAT128       = "g";
+constexpr const char* const ABI_TYPE_NULLPTR        = "Dn";
+constexpr const char* const ABI_COMPLEX             = "C";
 constexpr const char* const ABI_TYPE_ELLIPSIS       = "z";
 
 // Constructor/Destructor encodings
@@ -340,8 +346,20 @@ completedClassTemplateKey(const SgTemplateInstantiationDecl& classDecl)
 sg::NotNull<const SgType>
 getCanonicalType(sg::NotNull<const SgType> type)
 {
-    // Preserve all type constructors and qualifiers while following typedefs.
-    return type->stripType(SgType::STRIP_TYPEDEF_TYPE);
+    // A resolved decltype is an alias of its expression's type, just like a
+    // typedef. Canonicalize both before substitution lookup so aliases share
+    // the underlying type's substitution entry.
+    for (;;)
+    {
+        type = type->stripType(SgType::STRIP_TYPEDEF_TYPE);
+        const SgDeclType* declType = isSgDeclType(type);
+        if (!declType)
+            return type;
+        const SgType* base = declType->get_base_type();
+        if (!base || base == type)
+            throw std::runtime_error("Unresolved decltype in Itanium mangling");
+        type = base;
+    }
 }
 
 // =============================================================================
@@ -681,6 +699,36 @@ mangleRoseExternalDeclarationIdentity( const SgDeclarationStatement& decl,
     }
 }
 
+const SgFunctionDeclaration*
+getTemplatePatternDeclaration(const SgFunctionDeclaration& funcDecl);
+
+// Synthesized nondefining declarations can have NULL_FILE even when their
+// compiler-generated flag is unset. Such locations cannot identify a TU.
+const Sg_File_Info*
+internalLinkageFileInfo(const SgLocatedNode& node)
+{
+    const Sg_File_Info* info = node.get_file_info();
+    if (!info || info->isCompilerGenerated())
+        return nullptr;
+    const std::string filename = info->get_filenameString();
+    if (filename.empty() || filename == "NULL_FILE" || filename == "compilerGenerated")
+        return nullptr;
+    return info;
+}
+
+const Sg_File_Info*
+internalLinkageDeclarationFileInfo(const SgLocatedNode& node)
+{
+    if (const Sg_File_Info* info = internalLinkageFileInfo(node))
+        return info;
+    if (const SgDeclarationStatement* declaration = isSgDeclarationStatement(&node))
+    {
+        if (const SgDeclarationStatement* defining = declaration->get_definingDeclaration())
+            return internalLinkageFileInfo(*defining);
+    }
+    return nullptr;
+}
+
 /// Generate internal linkage suffix for static entities
 /// Itanium ABI standard: uses 'L' prefix to indicate internal linkage
 /// ROSE extension: adds _R<filename> to disambiguate across translation units
@@ -692,19 +740,24 @@ mangleInternalLinkage(sg::NotNull<const SgLocatedNode> node, bool useRoseExtensi
     if (!useRoseExtension)
         return "";  // Standard Itanium ABI doesn't add file info
 
-    // ROSE getters are const methods returning non-const pointers
-    Sg_File_Info* fileInfo = node->get_file_info();
+    // Canonical nondefining declarations may be synthesized without a source
+    // location. Use their definition before falling back to a template pattern.
+    // This also applies to unique main and the C/C-linkage paths below.
+    const Sg_File_Info* fileInfo = internalLinkageDeclarationFileInfo(*node);
     if (!fileInfo)
-        throw std::runtime_error("Cannot mangle internal linkage without source location: " +
-                                 node->class_name());
-
-    std::string filename = fileInfo->get_filenameString();
-    if (filename.empty() || filename == "NULL_FILE")
+    {
+        if (const SgFunctionDeclaration* function = isSgFunctionDeclaration(node))
+        {
+            if (const SgFunctionDeclaration* pattern = getTemplatePatternDeclaration(*function))
+                fileInfo = internalLinkageDeclarationFileInfo(*pattern);
+        }
+    }
+    if (!fileInfo)
         throw std::runtime_error("Cannot mangle internal linkage without source filename: " +
                                  node->class_name());
 
     // Return ROSE extension: _R<mangled_filename>
-    return Rose::Source::Analysis::itaniumLocalLinkageSuffix(filename);
+    return Rose::Source::Analysis::itaniumLocalLinkageSuffix(fileInfo->get_filenameString());
 }
 
 // =============================================================================
@@ -1782,10 +1835,38 @@ struct TypeMangler : sg::DispatchHandler<std::string>
     void handle(const SgTypeUnsignedLong&)     { res = ABI_TYPE_UNSIGNED_LONG; }
     void handle(const SgTypeLongLong&)         { res = ABI_TYPE_LONG_LONG; }
     void handle(const SgTypeUnsignedLongLong&) { res = ABI_TYPE_UNSIGNED_LONG_LONG; }
+    void handle(const SgTypeSigned128bitInteger&) { res = ABI_TYPE_SIGNED_INT128; }
+    void handle(const SgTypeUnsigned128bitInteger&) { res = ABI_TYPE_UNSIGNED_INT128; }
     void handle(const SgTypeFloat&)            { res = ABI_TYPE_FLOAT; }
     void handle(const SgTypeDouble&)           { res = ABI_TYPE_DOUBLE; }
     void handle(const SgTypeLongDouble&)       { res = ABI_TYPE_LONG_DOUBLE; }
+    void handle(const SgTypeFloat128&)         { res = ABI_TYPE_FLOAT128; }
+    void handle(const SgTypeNullptr&)          { res = ABI_TYPE_NULLPTR; }
     void handle(const SgTypeEllipse&)          { res = ABI_TYPE_ELLIPSIS; }
+
+    void handle(const SgTypeDefault& type)
+    {
+        // The frontend can discard the concrete representation of
+        // __builtin_va_list. Preserve ExternalMangling's opaque-type identity
+        // without claiming to recover a target-specific ABI spelling.
+        const std::string name = type.get_name().getString();
+        Rose::Diagnostics::mlog[Sawyer::Message::ERROR]
+            << "Itanium mangling is incomplete for opaque SgTypeDefault"
+            << " (name: '" << name << "'): ROSE may lose the concrete type of"
+            << " __builtin_va_list used for varargs; returning a ROSE analysis"
+            << " identity instead of a compiler ABI encoding\n";
+        res = "_Rdefault_type" + std::to_string(name.size()) + "_" + name;
+    }
+
+    void handle(const SgTypeComplex& complexType)
+    {
+        // Unlike its builtin component, a complex type is substitutable.
+        // ABI: Builtin Types and Compression (#mangling-builtin, #mangling-compression).
+        if (complexType.get_type_kind())
+            throw std::runtime_error("Unsupported complex kind in Itanium mangling");
+        res = std::string(ABI_COMPLEX) + mangleType(context, complexType.get_base_type(), true, false);
+        context.substitutions.add(&complexType);
+    }
 
     void handle(const SgAutoType&)             { res = "Da"; }
 
@@ -2262,28 +2343,10 @@ mangleDeclaration(const SgDeclarationStatement& n, bool withUniqueMain)
         // ROSE Extension: Add filename suffix for entities with internal linkage
         // Format: _R<mangled_filename>
         // This extends the Itanium ABI to provide unique names across translation units
-        // CRITICAL: Use original declaration (&n) not canonical (decl) for file info
-        // because canonical declaration may have NULL_FILE as location
+        // The linkage helper resolves synthesized declarations through their
+        // defining declaration, or the template pattern when necessary.
         if (hasLocalLinkage || inAnonNS)
-        {
-            Sg_File_Info const* fileInfo = origDecl->get_file_info();
-            std::string filename = fileInfo ? fileInfo->get_filenameString() : "";
-
-            bool const invalidFile = (  !fileInfo
-                                     || fileInfo->isCompilerGenerated()
-                                     || filename.empty()
-                                     || filename == "NULL_FILE"
-                                     || filename == "compilerGenerated"
-                                     );
-
-            if (invalidFile)
-            {
-                if (const SgFunctionDeclaration* patternDecl = getTemplatePatternDeclaration(*funcDecl))
-                    origDecl = patternDecl;
-            }
-
             oss << mangleInternalLinkage(origDecl, true);
-        }
 
         result = oss.str();
     } else if (isSgNamespaceDeclarationStatement(decl)) {

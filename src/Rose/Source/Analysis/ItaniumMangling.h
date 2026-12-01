@@ -18,6 +18,9 @@ namespace Rose::Source::Analysis
   /// reserved _R extension namespace, and internal-linkage entities may
   /// include source-file information so they remain distinct across the
   /// translation units in a ROSE project.
+  /// Opaque SgTypeDefault types also use a ROSE extension identity and emit
+  /// an error diagnostic: their concrete ABI representation is unavailable
+  /// (notably for __builtin_va_list in the EDG-to-ROSE conversion).
   ///
   /// Consequently, a returned name is not universally a linker name: callers
   /// that need a compiler or linker ABI spelling should use this API only for
