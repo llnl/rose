@@ -39,7 +39,7 @@ PROJECT_NAME           = ROSE
 # This could be handy for archiving the generated documentation or
 # if some version control system is used.
 
-PROJECT_NUMBER         = @VERSION@
+PROJECT_NUMBER         = @PROJECT_VERSION@
 
 # Using the PROJECT_BRIEF tag one can provide an optional one line description
 # for a project that appears at the top of each page and should give viewer
@@ -144,10 +144,10 @@ STRIP_FROM_PATH        =
 # definition is used. Otherwise one should specify the include paths that
 # are normally passed to the compiler using the -I flag.
 
-STRIP_FROM_INC_PATH    = @top_pwd@/src/frontend/SageIII \
-                         @top_pwd@/src \
-                         @top_srcdir@/src/frontend/SageIII \
-                         @top_srcdir@/src/
+STRIP_FROM_INC_PATH    = @CMAKE_BINARY_DIR@/src/frontend/SageIII \
+                         @CMAKE_BINARY_DIR@/src \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII \
+                         @CMAKE_SOURCE_DIR@/src/
 
 # If the SHORT_NAMES tag is set to YES, doxygen will generate much shorter
 # (but less readable) file names. This can be useful if your file system
@@ -594,7 +594,7 @@ FILE_VERSION_FILTER    =
 # You can optionally specify a file name after the option, if omitted
 # DoxygenLayout.xml will be used as the name of the layout file.
 
-LAYOUT_FILE            = @top_srcdir@/docs/Rose/roseDoxygenLayout.xml
+LAYOUT_FILE            = @CMAKE_SOURCE_DIR@/docs/Rose/roseDoxygenLayout.xml
 
 # The CITE_BIB_FILES tag can be used to specify one or more bib files
 # containing the references data. This must be a list of .bib files. The
@@ -676,104 +676,104 @@ WARN_LOGFILE           =
 #       they'll appear in the documentation except when some other sort order
 #       prevails (e.g., alphabetical or source-order).
 
-INPUT                  = @top_srcdir@/docs/Rose/MainPage.dox \
-			 @top_srcdir@/docs/Rose/ToolDevelopment \
-			 @top_srcdir@/docs/Rose/LibraryGeneralPrinciples.dox \
-			 @top_srcdir@/docs/Rose/BinaryTutorial.dox \
-			 @top_srcdir@/docs/Rose/astConstruction.dox \
-			 @top_srcdir@/docs/Rose/Developers.dox \
-                         @top_srcdir@/docs/Rose \
-                         @top_pwd@/src/frontend/SageIII \
-                         @top_pwd@/src/frontend/SageIII/Rose/Traits \
-                         @top_srcdir@/src/frontend/frontend.docs \
-                         @top_srcdir@/docs/testDoxygen \
-			 @top_srcdir@/src/Rose \
-			 @top_srcdir@/src/Rose/AST \
-			 @top_srcdir@/src/Rose/BinaryAnalysis \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Architecture \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/ByteCode \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/ByteCode/ClassHierarchy \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/CallingConvention \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Concolic \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Concolic/Callback \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Concolic/I386Linux \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Concolic/M68kSystem \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Debugger \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Disassembler \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Dwarf \
-                         @top_srcdir@/src/Rose/BinaryAnalysis/InstructionSemantics \
-                         @top_srcdir@/src/Rose/BinaryAnalysis/InstructionSemantics/BaseSemantics \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/ModelChecker \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Partitioner2 \
-             @top_srcdir@/src/Rose/BinaryAnalysis/Serialization \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Unparser \
-			 @top_srcdir@/src/Rose/BinaryAnalysis/Variables \
-			 @top_srcdir@/src/Rose/CommandLine \
-			 @top_srcdir@/src/Rose/Common \
-			 @top_srcdir@/src/Rose/Common/Analysis \
-			 @top_srcdir@/src/Rose/Sarif \
-			 @top_srcdir@/src/Rose/Source \
-			 @top_srcdir@/src/Rose/Source/AST \
-			 @top_srcdir@/src/Rose/Source/Analysis \
-			 @top_srcdir@/src/Rose/Source/Generation \
-			 @top_srcdir@/src/Rose/StringUtility \
-			 @top_srcdir@/src/Rose/Traits \
-			 @top_srcdir@/src/Rosebud \
-                         @top_srcdir@/src/ROSETTA/src/binaryInstruction.C \
-                         @top_srcdir@/src/frontend/Disassemblers \
-                         @top_srcdir@/src/frontend/BinaryFormats/Rva.C \
-                         @top_srcdir@/src/frontend/SageIII/ \
-                         @top_srcdir@/src/frontend/SageIII/docs \
-                         @top_srcdir@/src/frontend/SageIII/astPostProcessing/checkIsModifiedFlag.C \
-                         @top_srcdir@/src/frontend/SageIII/sageInterface \
-                         @top_srcdir@/src/frontend/SageIII/sageInterface/sageInterface.C \
-                         @top_srcdir@/src/frontend/SageIII/sageInterface/sageBuilder.C \
-                         @top_srcdir@/src/frontend/SageIII/astFromString \
-                         @top_srcdir@/src/frontend/SageIII/virtualCFG \
-                         @top_srcdir@/src/frontend/SageIII/virtualCFG/virtualBinCFG.C \
-                         @top_srcdir@/src/frontend/BinaryFormats \
-                         @top_srcdir@/src/midend/abstractHandle \
-			 @top_srcdir@/src/midend/astMatching \
-			 @top_srcdir@/src/midend/astSnippet \
-                         @top_srcdir@/src/midend/BinaryAnalysis \
-                         @top_srcdir@/src/midend/BinaryAnalysis/libraryIdentification \
-                         @top_srcdir@/src/midend/programTransformation/ompLowering \
-                         @top_srcdir@/src/midend/midend.docs \
-                         @top_srcdir@/src/midend/astDiagnostics/AstDiagnostics.docs \
-                         @top_srcdir@/src/midend/programAnalysis/staticSingleAssignment/ \
-                         @top_srcdir@/src/midend/programAnalysis/ssaUnfilteredCfg/ \
-                         @top_srcdir@/src/midend/programAnalysis/CallGraphAnalysis \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/analysis \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/arrIndexLabeler \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/cfgUtils \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/lattice \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/rwAccessLabeler \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/simpleAnalyses \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/state \
-                         @top_srcdir@/src/midend/programAnalysis/genericDataflow/variables \
-                         @top_srcdir@/src/midend/programTransformation/documentation.docs \
-                         @top_srcdir@/src/midend/programTransformation/extractFunctionArgumentsNormalization \
-                         @top_srcdir@/src/midend/programTransformation/ompLowering/omp_lowering.h \
-                         @top_srcdir@/src/midend/astProcessing \
-                         @top_srcdir@/src/midend/astQuery/QueryLib.docs \
-                         @top_srcdir@/src/backend/backend.docs \
-                         @top_srcdir@/src/backend/asmUnparser \
-                         @top_srcdir@/src/backend/unparser/unparser.docs \
-                         @top_srcdir@/src/backend/unparser/languageIndependenceSupport/documentation.docs \
-                         @top_srcdir@/src/backend/unparser/CxxCodeGeneration/documentation.docs \
-                         @top_srcdir@/src/backend/unparser/FortranCodeGeneration/documentation.docs \
-			 @top_srcdir@/src/util \
-                         @top_srcdir@/src/util/FormatRestorer.h \
-                         @top_srcdir@/src/Sawyer \
-                         @top_srcdir@/src/util/utilDocumentation.docs \
-                         @top_srcdir@/src/util/stringSupport/stringSupportDocumentation.docs \
-                         @top_srcdir@/src/util/stringSupport/ \
-                         @top_srcdir@/src/util/commandlineProcessing \
-                         @top_srcdir@/src/roseSupport \
-                         @top_srcdir@/src/3rdPartyLibraries/3rdPartyLibraries.docs \
-                         @top_srcdir@/src/3rdPartyLibraries/MSTL/MSTL.docs \
-                         @top_srcdir@/src/extra.docs
+INPUT                  = @CMAKE_SOURCE_DIR@/docs/Rose/MainPage.dox \
+			 @CMAKE_SOURCE_DIR@/docs/Rose/ToolDevelopment \
+			 @CMAKE_SOURCE_DIR@/docs/Rose/LibraryGeneralPrinciples.dox \
+			 @CMAKE_SOURCE_DIR@/docs/Rose/BinaryTutorial.dox \
+			 @CMAKE_SOURCE_DIR@/docs/Rose/astConstruction.dox \
+			 @CMAKE_SOURCE_DIR@/docs/Rose/Developers.dox \
+                         @CMAKE_SOURCE_DIR@/docs/Rose \
+                         @CMAKE_BINARY_DIR@/src/frontend/SageIII \
+                         @CMAKE_BINARY_DIR@/src/frontend/SageIII/Rose/Traits \
+                         @CMAKE_SOURCE_DIR@/src/frontend/frontend.docs \
+                         @CMAKE_SOURCE_DIR@/docs/testDoxygen \
+			 @CMAKE_SOURCE_DIR@/src/Rose \
+			 @CMAKE_SOURCE_DIR@/src/Rose/AST \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Architecture \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/ByteCode \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/ByteCode/ClassHierarchy \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/CallingConvention \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Concolic \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Concolic/Callback \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Concolic/I386Linux \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Concolic/M68kSystem \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Debugger \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Disassembler \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Dwarf \
+                         @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/InstructionSemantics \
+                         @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/InstructionSemantics/BaseSemantics \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/ModelChecker \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Partitioner2 \
+             @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Serialization \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Unparser \
+			 @CMAKE_SOURCE_DIR@/src/Rose/BinaryAnalysis/Variables \
+			 @CMAKE_SOURCE_DIR@/src/Rose/CommandLine \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Common \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Common/Analysis \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Sarif \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Source \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Source/AST \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Source/Analysis \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Source/Generation \
+			 @CMAKE_SOURCE_DIR@/src/Rose/StringUtility \
+			 @CMAKE_SOURCE_DIR@/src/Rose/Traits \
+			 @CMAKE_SOURCE_DIR@/src/Rosebud \
+                         @CMAKE_SOURCE_DIR@/src/ROSETTA/src/binaryInstruction.C \
+                         @CMAKE_SOURCE_DIR@/src/frontend/Disassemblers \
+                         @CMAKE_SOURCE_DIR@/src/frontend/BinaryFormats/Rva.C \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/ \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/docs \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/astPostProcessing/checkIsModifiedFlag.C \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/sageInterface \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/sageInterface/sageInterface.C \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/sageInterface/sageBuilder.C \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/astFromString \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/virtualCFG \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/virtualCFG/virtualBinCFG.C \
+                         @CMAKE_SOURCE_DIR@/src/frontend/BinaryFormats \
+                         @CMAKE_SOURCE_DIR@/src/midend/abstractHandle \
+			 @CMAKE_SOURCE_DIR@/src/midend/astMatching \
+			 @CMAKE_SOURCE_DIR@/src/midend/astSnippet \
+                         @CMAKE_SOURCE_DIR@/src/midend/BinaryAnalysis \
+                         @CMAKE_SOURCE_DIR@/src/midend/BinaryAnalysis/libraryIdentification \
+                         @CMAKE_SOURCE_DIR@/src/midend/programTransformation/ompLowering \
+                         @CMAKE_SOURCE_DIR@/src/midend/midend.docs \
+                         @CMAKE_SOURCE_DIR@/src/midend/astDiagnostics/AstDiagnostics.docs \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/staticSingleAssignment/ \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/ssaUnfilteredCfg/ \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/CallGraphAnalysis \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/analysis \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/arrIndexLabeler \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/cfgUtils \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/lattice \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/rwAccessLabeler \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/simpleAnalyses \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/state \
+                         @CMAKE_SOURCE_DIR@/src/midend/programAnalysis/genericDataflow/variables \
+                         @CMAKE_SOURCE_DIR@/src/midend/programTransformation/documentation.docs \
+                         @CMAKE_SOURCE_DIR@/src/midend/programTransformation/extractFunctionArgumentsNormalization \
+                         @CMAKE_SOURCE_DIR@/src/midend/programTransformation/ompLowering/omp_lowering.h \
+                         @CMAKE_SOURCE_DIR@/src/midend/astProcessing \
+                         @CMAKE_SOURCE_DIR@/src/midend/astQuery/QueryLib.docs \
+                         @CMAKE_SOURCE_DIR@/src/backend/backend.docs \
+                         @CMAKE_SOURCE_DIR@/src/backend/asmUnparser \
+                         @CMAKE_SOURCE_DIR@/src/backend/unparser/unparser.docs \
+                         @CMAKE_SOURCE_DIR@/src/backend/unparser/languageIndependenceSupport/documentation.docs \
+                         @CMAKE_SOURCE_DIR@/src/backend/unparser/CxxCodeGeneration/documentation.docs \
+                         @CMAKE_SOURCE_DIR@/src/backend/unparser/FortranCodeGeneration/documentation.docs \
+			 @CMAKE_SOURCE_DIR@/src/util \
+                         @CMAKE_SOURCE_DIR@/src/util/FormatRestorer.h \
+                         @CMAKE_SOURCE_DIR@/src/Sawyer \
+                         @CMAKE_SOURCE_DIR@/src/util/utilDocumentation.docs \
+                         @CMAKE_SOURCE_DIR@/src/util/stringSupport/stringSupportDocumentation.docs \
+                         @CMAKE_SOURCE_DIR@/src/util/stringSupport/ \
+                         @CMAKE_SOURCE_DIR@/src/util/commandlineProcessing \
+                         @CMAKE_SOURCE_DIR@/src/roseSupport \
+                         @CMAKE_SOURCE_DIR@/src/3rdPartyLibraries/3rdPartyLibraries.docs \
+                         @CMAKE_SOURCE_DIR@/src/3rdPartyLibraries/MSTL/MSTL.docs \
+                         @CMAKE_SOURCE_DIR@/src/extra.docs
 
 # This tag can be used to specify the character encoding of the source files
 # that doxygen parses. Internally doxygen uses the UTF-8 encoding, which is
@@ -810,23 +810,23 @@ RECURSIVE              = NO
 
 # Use this to "comment out" whole files that are deprecated. [Robb Matzke, 2015-10-01]
 
-EXCLUDE                = @top_srcdir@/src/frontend/CxxFrontend/EDG \
-                         @top_srcdir@/AST_RewriteMechanism/testRewrite.h \
-                         @top_srcdir@/AST_RewriteMechanism/testRewrite.C \
-                         @top_srcdir@/AST_RewriteMechanism/testNewRewrite.h \
-                         @top_srcdir@/AST_RewriteMechanism/testNewRewrite.C \
-                         @top_srcdir@/AST_RewriteMechanism/testRewritePermutations.C \
-                         @top_srcdir@/AST_RewriteMechanism/testRewriteReplacementPermutations.C \
-                         @top_srcdir@/AST_RewriteMechanism/test1.C \
-                         @top_srcdir@/AST_RewriteMechanism/inputProgram1.C \
-                         @top_srcdir@/src/frontend/SageIII/sageInterface/highLevelInterface.h \
-                         @top_srcdir@/src/midend/ompLowering/libgomp_g.h \
-                         @top_srcdir@/util/testStrings.C \
-                         @top_srcdir@/util/roseString.h \
-                         @top_srcdir@/util/roseString.C \
-                         @top_srcdir@/docs/Rose/AstProcessing \
-                         @top_srcdir@/docs/Rose/Tutorial \
-                         @top_pwd@/src/frontend/SageIII/StorageClasses.h
+EXCLUDE                = @CMAKE_SOURCE_DIR@/src/frontend/CxxFrontend/EDG \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/testRewrite.h \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/testRewrite.C \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/testNewRewrite.h \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/testNewRewrite.C \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/testRewritePermutations.C \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/testRewriteReplacementPermutations.C \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/test1.C \
+                         @CMAKE_SOURCE_DIR@/AST_RewriteMechanism/inputProgram1.C \
+                         @CMAKE_SOURCE_DIR@/src/frontend/SageIII/sageInterface/highLevelInterface.h \
+                         @CMAKE_SOURCE_DIR@/src/midend/ompLowering/libgomp_g.h \
+                         @CMAKE_SOURCE_DIR@/util/testStrings.C \
+                         @CMAKE_SOURCE_DIR@/util/roseString.h \
+                         @CMAKE_SOURCE_DIR@/util/roseString.C \
+                         @CMAKE_SOURCE_DIR@/docs/Rose/AstProcessing \
+                         @CMAKE_SOURCE_DIR@/docs/Rose/Tutorial \
+                         @CMAKE_BINARY_DIR@/src/frontend/SageIII/StorageClasses.h
 
 # The EXCLUDE_SYMLINKS tag can be used to select whether or not files or
 # directories that are symbolic links (a Unix file system feature) are excluded
@@ -854,10 +854,10 @@ EXCLUDE_SYMBOLS        =
 # directories that contain example code fragments that are included (see
 # the \include command).
 
-EXAMPLE_PATH           = @top_srcdir@ \
-			 @top_srcdir@/tutorial \
-			 @top_builddir@/tutorial \
-                         @top_srcdir@/src/Sawyer/docs/examples
+EXAMPLE_PATH           = @CMAKE_SOURCE_DIR@ \
+			 @CMAKE_SOURCE_DIR@/tutorial \
+			 @CMAKE_BINARY_DIR@/tutorial \
+                         @CMAKE_SOURCE_DIR@/src/Sawyer/docs/examples
 
 # If the value of the EXAMPLE_PATH tag contains directories, you can use the
 # EXAMPLE_PATTERNS tag to specify one or more wildcard pattern (like *.cpp
@@ -877,7 +877,7 @@ EXAMPLE_RECURSIVE      = NO
 # directories that contain image that are included in the documentation (see
 # the \image command).
 
-IMAGE_PATH             = @top_srcdir@/docs/Rose
+IMAGE_PATH             = @CMAKE_SOURCE_DIR@/docs/Rose
 
 # The INPUT_FILTER tag can be used to specify a program that doxygen should
 # invoke to filter for each input file. Doxygen will invoke the filter program
@@ -1041,7 +1041,7 @@ HTML_FOOTER            =
 # the style sheet file to the HTML output directory, so don't put your own
 # style sheet in the HTML output directory as well, or it will be erased!
 
-HTML_STYLESHEET        = @top_srcdir@/docs/Rose/roseDoxygen.css
+HTML_STYLESHEET        = @CMAKE_SOURCE_DIR@/docs/Rose/roseDoxygen.css
 
 # The HTML_EXTRA_FILES tag can be used to specify one or more extra images or
 # other source files which should be copied to the HTML output directory. Note
@@ -1638,16 +1638,16 @@ SEARCH_INCLUDES        = YES
 # contain include files that are not input files but should be processed by
 # the preprocessor.
 
-INCLUDE_PATH           = @top_pwd@ \
-                         @top_pwd@/src/frontend/SageIII \
-                         @top_srcdir@/src/midend/astProcessing \
-                         @top_srcdir@/src \
-                         @top_srcdir@/src/backend/unparser \
-                         @top_srcdir@/src/midend/astRewriteMechanism \
-                         @top_srcdir@/src/util \
-                         @top_srcdir@/src/3rdPartyLibraries/MSTL \
-                         @top_srcdir@/src/midend/astQuery \
-                         @top_srcdir@/src/roseExtensions/roseHPCToolkit
+INCLUDE_PATH           = @CMAKE_BINARY_DIR@ \
+                         @CMAKE_BINARY_DIR@/src/frontend/SageIII \
+                         @CMAKE_SOURCE_DIR@/src/midend/astProcessing \
+                         @CMAKE_SOURCE_DIR@/src \
+                         @CMAKE_SOURCE_DIR@/src/backend/unparser \
+                         @CMAKE_SOURCE_DIR@/src/midend/astRewriteMechanism \
+                         @CMAKE_SOURCE_DIR@/src/util \
+                         @CMAKE_SOURCE_DIR@/src/3rdPartyLibraries/MSTL \
+                         @CMAKE_SOURCE_DIR@/src/midend/astQuery \
+                         @CMAKE_SOURCE_DIR@/src/roseExtensions/roseHPCToolkit
 
 # You can use the INCLUDE_FILE_PATTERNS tag to specify one or more wildcard
 # patterns (like *.h and *.hpp) to filter out the header-files in the
@@ -1707,7 +1707,7 @@ TAGFILES               = @DOXYGEN_USE_TAG_FILE@
 # When a file name is specified after GENERATE_TAGFILE, doxygen will create
 # a tag file that is based on the input files it reads.
 
-GENERATE_TAGFILE       = @top_pwd@/docs/Rose/roseDoxygen.tags
+GENERATE_TAGFILE       = @CMAKE_BINARY_DIR@/docs/Rose/roseDoxygen.tags
 
 # If the ALLEXTERNALS tag is set to YES all external classes will be listed
 # in the class index. If set to NO only the inherited external classes

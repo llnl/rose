@@ -31,7 +31,7 @@ execute_process(COMMAND "${LCOV_EXECUTABLE}" --remove librose-lcov.info
     "${SOURCE_DIR}/src/midend/programAnalysis/OAWrap/*"
     "${SOURCE_DIR}/src/midend/programAnalysis/OpenAnalysis/*"
     "${SOURCE_DIR}/src/midend/programAnalysis/genericDataflow/*"
-    "${SOURCE_DIR}/src/frontend/CxxFrontend/EDG/EDG_6.5/*"
+    "${SOURCE_DIR}/src/frontend/CxxFrontend/EDG/edg_compiler/*"
     "${SOURCE_DIR}/src/midend/astRewriteMechanism/*"
     "${SOURCE_DIR}/src/midend/programAnalysis/dominanceAnalysis/*"
     "${SOURCE_DIR}/src/midend/programAnalysis/pointerAnal/*"

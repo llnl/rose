@@ -1838,6 +1838,9 @@ if(ENABLE_TESTS_DIRECTORY)
   add_subdirectory(tutorial)
 endif()
 
+#docs for Doxygen
+add_subdirectory(docs)
+
 ########################################################################################################################
 # Configure and install CMake package config files
 ########################################################################################################################

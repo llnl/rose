@@ -403,9 +403,9 @@ sub doxygenInputDirectories {
     open CONFIG, '<', $configName or return;
     while (<CONFIG>) {
         if (/^\s*INPUT\s*=/) {
-            $dirs{$1} = 1 if /\@top_srcdir\@\/src\/(Rose\S*)/;
+            $dirs{$1} = 1 if /\@CMAKE_SOURCE_DIR\@\/src\/(Rose\S*)/;
             while (<CONFIG>) {
-                $dirs{$1} = 1 if /\@top_srcdir\@\/src\/(Rose\S*)/;
+                $dirs{$1} = 1 if /\@CMAKE_SOURCE_DIR\@\/src\/(Rose\S*)/;
             }
             close CONFIG;
             return %dirs;
