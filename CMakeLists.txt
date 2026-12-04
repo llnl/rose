@@ -514,6 +514,18 @@ if(ENABLE_CUDA)
   set(ROSE_BUILD_CUDA_LANGUAGE_SUPPORT 1)
 endif()
 
+# OpenMP
+option(ENABLE_OPENMP "Enable OpenMP Analysis using GNU's libgomp" OFF)
+if(ENABLE_OPENMP)
+  if(NOT ENABLE_C)
+    message(FATAL_ERROR "OpenMP analysis (ENABLE_OPENMP) requires C/C++. Use -DENABLE_C=ON to enable C/C++ analysis.")
+  ENDIF()
+  find_package(OpenMP REQUIRED)
+  set(USE_ROSE_GOMP_OPENMP_LIBRARY 1)
+  set(WITH_GOMP_OPENMP_LIB 1)
+  cmake_path(GET OpenMP_gomp_LIBRARY PARENT_PATH GCC_GOMP_OPENMP_LIB_PATH)
+endif()
+
 # Java
 option(ENABLE_JAVA "Enable Java analysis" OFF)
 if(DEFINED CACHE{ENABLE-JAVA})
