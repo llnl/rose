@@ -93,6 +93,11 @@ endif()
 add_library(sage3 OBJECT ${SAGE3_SOURCES})
 add_dependencies(sage3 rosetta_generated)
 
+#OpenMP support
+if(WITH_GOMP_OPENMP_LIB)
+  target_compile_definitions(sage3 PRIVATE ROSE_INSTALLATION_PATH=\"${CMAKE_INSTALL_PREFIX}\")
+endif()
+
 # Add include directory to SageTreeBuilder files
 if(ENABLE_JOVIAL OR ENABLE_ADA) 
   target_include_directories(sage3 PRIVATE ../Experimental_General_Language_Support)

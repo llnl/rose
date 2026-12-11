@@ -33,8 +33,6 @@ if(WITH_GOMP_OPENMP_LIB)
           ${ROSE_INCLUDES}
   )
 
-  target_compile_definitions(xomp PRIVATE USE_ROSE_GOMP_OPENMP_LIBRARY)
-
   # Headers installed by Automake's include_HEADERS
   include(GNUInstallDirs)
 

@@ -261,6 +261,9 @@
 /* Use of GCC OpenMP in ROSE. */
 //AS Don't know what to do with this
 #cmakedefine USE_ROSE_GCC_OMP
+#cmakedefine USE_ROSE_GOMP_OPENMP_LIBRARY @USE_ROSE_GOMP_OPENMP_LIBRARY@
+#cmakedefine WITH_GOMP_OPENMP_LIB @WITH_GOMP_OPENMP_LIB@
+#cmakedefine GCC_GOMP_OPENMP_LIB_PATH "@GCC_GOMP_OPENMP_LIB_PATH@"
 
 /* Controls use of IDA support for disassembling. */
 //AS Don't know what to do with this
