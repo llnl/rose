@@ -7,6 +7,7 @@
 #include <functional>
 #include <boost/utility/string_view.hpp>
 
+struct SgSourceFile;
 struct SgType;
 struct SgInitializedName;
 struct SgDeclarationStatement;
@@ -32,7 +33,17 @@ NameShortener hashNames();
 /// \return filesystem-safe mangled filename.
 std::string mangleFilename(boost::string_view filename);
 
-/// Generates unique mangled external names for SgDeclarationStatements
+/// Generates mangled external names for SgDeclarationStatements
+/// Linkage support: external-linkage entities use canonical scope/type
+/// identities shared across translation units, rather than ABI spellings.
+/// Local (internal) linkage, such as namespace-scope static declarations and
+/// unnamed namespaces, adds the primary translation-unit filename.
+/// Declarations with no linkage (e.g., function-local variables/classes) get
+/// analysis names, but uniqueness is limited: block scopes are elided and
+/// function-local enums can omit the enclosing function's identity.
+///
+/// Internal-linkage suffixes identify the owning translation unit's primary
+/// input filename. Header locations do not determine these suffixes.
 /// \param  n              the SgDeclarationStatement for which the mangled name is generated.
 /// \param  shorten        a function that creates unique short names (currently mangled
 ///                        names can get quite long).
@@ -54,6 +65,15 @@ std::string mangleFilename(boost::string_view filename);
 /// // unit2.cc
 /// void foo(int);
 /// \endcode
+/// \note Function-template instantiation names encode the scope, template
+///       name, template arguments, and concrete instantiated parameter types.
+///       They do not retain the dependent template-pattern signature. Distinct
+///       overloaded templates with the same encoded scope, name, arguments,
+///       and parameter types may therefore produce the same external name.
+///       ItaniumMangling preserves ABI template-pattern information and can
+///       distinguish such entities. External/Itanium equivalence checks apply
+///       only where both schemes preserve the same identity distinctions;
+///       agreement on selected fixtures does not establish general equivalence.
 /// \{
 const std::string&
 mangle(const SgDeclarationStatement& n, NameShortener shorten = longNames(), bool withUniqueMain = false);
@@ -98,6 +118,30 @@ mangle(const SgInitializedName& n, NameShortener shorten = longNames());
 const std::string&
 mangle(const SgInitializedName* n, NameShortener shorten = longNames());
 /// \}
+
+/// Explicit translation-unit context for internal-linkage identities.
+/// The suffix uses the primary input filename, not a physical header location.
+/// Existing overloads infer ownership from the original AST node; supply this
+/// context for shared canonical nodes or nodes whose ownership is unavailable.
+/// Translation-unit context propagates through enclosing scopes and types and
+/// participates in cache keys. Externally linked identities are unaffected.
+const std::string&
+mangle(const SgDeclarationStatement& n, const SgSourceFile& translationUnit, NameShortener shorten = longNames(), bool withUniqueMain = false);
+
+const std::string&
+mangle(const SgDeclarationStatement* n, const SgSourceFile& translationUnit, NameShortener shorten = longNames(), bool withUniqueMain = false);
+
+const std::string&
+mangle(const SgType& n, const SgSourceFile& translationUnit, NameShortener shorten = longNames(), bool withReturnType = true, bool withArrayToPointerDecay = false);
+
+const std::string&
+mangle(const SgType* n, const SgSourceFile& translationUnit, NameShortener shorten = longNames(), bool withReturnType = true, bool withArrayToPointerDecay = false);
+
+const std::string&
+mangle(const SgInitializedName& n, const SgSourceFile& translationUnit, NameShortener shorten = longNames());
+
+const std::string&
+mangle(const SgInitializedName* n, const SgSourceFile& translationUnit, NameShortener shorten = longNames());
 
 /// clears maps to cache repetitive mangling of the same nodes
 /// \details

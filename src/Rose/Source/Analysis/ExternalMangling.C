@@ -18,6 +18,7 @@
 
 #include <Combinatorics.h>
 #include <Rose/Diagnostics.h>
+#include <Rose/Source/Analysis/ManglingTranslationUnit.h>
 #include <sageGeneric.h>
 #include <sageInterface.h>
 #include <Rose/Source/Analysis/CppCompatibility.h>
@@ -327,46 +328,18 @@ namespace
   }
 #endif /* WITH_CUSTOM_LINKAGE_HANDLER */
 
-  const Sg_File_Info*
-  internalLinkageFileInfo(const SgLocatedNode& n, std::set<const SgLocatedNode*>& visited)
-  {
-    if (!visited.insert(&n).second)
-      return nullptr;
-
-    const Sg_File_Info* fi = n.get_file_info();
-    if (fi && !fi->isCompilerGenerated())
-    {
-      const std::string filename = fi->get_filenameString();
-      if (!filename.empty() && filename != "NULL_FILE" && filename != "compilerGenerated")
-        return fi;
-    }
-
-    // A canonical nondefining declaration may have a synthetic location.
-    // Prefer its definition before using enclosing source context. The visited
-    // set also handles self-links and cycles when neither has a usable file.
-    if (const SgDeclarationStatement* dcl = isSgDeclarationStatement(&n))
-      if (const SgDeclarationStatement* defining = dcl->get_definingDeclaration())
-        if (const Sg_File_Info* info = internalLinkageFileInfo(*defining, visited))
-          return info;
-
-    if (const SgLocatedNode* parent = isSgLocatedNode(n.get_parent()))
-      return internalLinkageFileInfo(*parent, visited);
-
-    return nullptr;
-  }
-
   std::string
-  internalLinkageFromFile(const SgLocatedNode& n)
+  internalLinkageFromFile(const SgLocatedNode& n, const SgSourceFile* translationUnit = nullptr)
   {
-    std::set<const SgLocatedNode*> visited;
-    if (const Sg_File_Info* info = internalLinkageFileInfo(n, visited))
-      return rsa::mangleFilename(info->get_filenameString());
-
-    msgWarn() << "mangling node with internal linkage w/o usable location info: " << n.class_name()
+    if (!translationUnit)
+      translationUnit = rsa::inferTranslationUnit(n);
+    const std::string filename = rsa::translationUnitFilename(translationUnit);
+    if (!filename.empty())
+      return rsa::mangleFilename(filename);
+    msgWarn() << "mangling node with internal linkage w/o translation-unit context: " << n.class_name()
               << std::endl;
     return {};
   }
-
 
 #if WITH_CUSTOM_LINKAGE_HANDLER
   StaticSuffixFn
@@ -404,6 +377,7 @@ namespace
     bool           makeMainUnique     = DEFAULT_UNIQUE_MAIN;
     bool           withReturnType     = DEFAULT_RETURN_TYPE;
     bool           arrayAsPointerType = DEFAULT_ARRAY_TO_PTR;
+    const SgSourceFile* translationUnit = nullptr;
 
 #if WITH_CUSTOM_LINKAGE_HANDLER
     StaticSuffixFn internalLinkageGen = noStaticSuffixWarning();
@@ -466,6 +440,7 @@ namespace
     return (  (lhs.makeMainUnique == rhs.makeMainUnique)
            && (lhs.withReturnType == rhs.withReturnType)
            && (lhs.arrayAsPointerType == rhs.arrayAsPointerType)
+           && (lhs.translationUnit == rhs.translationUnit)
 #if WITH_CUSTOM_LINKAGE_HANDLER
            && (addressOf(lhs.internalLinkageGen) == addressOf(rhs.internalLinkageGen))
 #endif /*WITH_CUSTOM_LINKAGE_HANDLER*/
@@ -1205,7 +1180,7 @@ namespace
   std::string
   ExternalMangler::mangleDeclaration(const SgDeclarationStatement& n)
   {
-    return externalName(n, ExternalManglingContext{ctx.makeMainUnique});
+    return externalName(n, ctx.resetTypeFlags());
   }
 
   std::string
@@ -1226,7 +1201,7 @@ namespace
 #if WITH_CUSTOM_LINKAGE_HANDLER
     return ctx.internalLinkageGen();
 #else
-    return internalLinkageFromFile(n);
+    return internalLinkageFromFile(n, ctx.translationUnit);
 #endif /*WITH_CUSTOM_LINKAGE_HANDLER*/
   }
 
@@ -1235,7 +1210,10 @@ namespace
   {
     SgScopeStatement* const scope = n.get_scope();
 
-    bool const staticLocalLinkage = (  si::isStatic(const_cast<SgDeclarationStatement*>(&n))
+    const auto function = isSgFunctionDeclaration(&n);
+    const bool isStatic = function ? rsa::functionHasStaticLinkage(*function)
+                                  : si::isStatic(const_cast<SgDeclarationStatement*>(&n));
+    bool const staticLocalLinkage = (  isStatic
                                     && (isSgGlobal(scope) || isSgNamespaceDefinitionStatement(scope))
                                     );
 
@@ -1257,25 +1235,25 @@ namespace
   std::string
   ExternalMangler::mangleInitializedName(const SgInitializedName& n)
   {
-    return externalName(n, ExternalManglingContext{ctx.makeMainUnique});
+    return externalName(n, ctx.resetTypeFlags());
   }
 
   std::string
   ExternalMangler::mangleScope(const SgScopeStatement& n)
   {
-    return externalName(n, ExternalManglingContext{ctx.makeMainUnique});
+    return externalName(n, ctx.resetTypeFlags());
   }
 
   std::string
   ExternalMangler::mangleEnclosingScope(const SgScopeStatement& n)
   {
-    return externalName(enclosingScope(n), ExternalManglingContext{ctx.makeMainUnique});
+    return externalName(enclosingScope(n), ctx.resetTypeFlags());
   }
 
   std::string
   ExternalMangler::mangleParentNode(const SgNode& n)
   {
-    return externalName(n.get_parent(), ExternalManglingContext{ctx.makeMainUnique});
+    return externalName(n.get_parent(), ctx.resetTypeFlags());
   }
 
 
@@ -1427,36 +1405,36 @@ namespace
   ///    how a class body can be modified without changing its name.
   /// \{
   std::uint64_t
-  hashContent(const SgEnumDeclaration& n)
+  hashContent(const SgEnumDeclaration& n, ExternalManglingContext ctx)
   {
     const SgEnumDeclaration& dcl = definingDeclarationIfAvailable(n);
     std::hash<std::string>   hasher;
     const SgType* const      baseType = dcl.get_field_type();
-    std::uint64_t const      initHash = baseType ? hasher(externalName(*baseType)) : 0;
+    std::uint64_t const      initHash = baseType ? hasher(externalName(*baseType, ctx)) : 0;
 
     auto elemHasher =
-        [](std::uint64_t acc, sg::NotNull<const SgInitializedName> enumerator) -> std::uint64_t
+        [ctx](std::uint64_t acc, sg::NotNull<const SgInitializedName> enumerator) -> std::uint64_t
         {
           std::hash<std::string> hashGen;
 
-          return hashCombine(acc, hashGen(externalName(*enumerator)));
+          return hashCombine(acc, hashGen(externalName(*enumerator, ctx)));
         };
 
     return boost::accumulate(dcl.get_enumerators(), initHash, elemHasher);
   }
 
   std::uint64_t
-  hashContent(const SgClassDeclaration& n)
+  hashContent(const SgClassDeclaration& n, ExternalManglingContext ctx)
   {
     const SgClassDeclaration&            dcl = definingDeclarationIfAvailable(n);
     sg::NotNull<const SgClassDefinition> clsdef = dcl.get_definition();
 
     auto elemHasher =
-        [](std::uint64_t acc, sg::NotNull<const SgDeclarationStatement> member) -> std::uint64_t
+        [ctx](std::uint64_t acc, sg::NotNull<const SgDeclarationStatement> member) -> std::uint64_t
         {
           std::hash<std::string> hashGen;
 
-          return hashCombine(acc, hashGen(externalName(*member)));
+          return hashCombine(acc, hashGen(externalName(*member, ctx)));
         };
 
     // PP: More elements could be included...
@@ -1466,21 +1444,21 @@ namespace
 
 
   template <class SageDeclarationStatement>
-  std::string handleAnonymousName(const SageDeclarationStatement& n, std::string name)
+  std::string handleAnonymousName(const SageDeclarationStatement& n, std::string name, ExternalManglingContext ctx)
   {
     if (name.rfind("__anonymous_0x", 0) == std::string::npos)
       return name;
 
     // mangle anonymous enums or classes as their typedef name.
     if (SgTypedefDeclaration* tdef = isSgTypedefDeclaration(n.get_parent()))
-      name = externalName(*tdef);
+      name = externalName(*tdef, ctx);
     else
     {
       msgWarn() << "mangling anonymous declaration " << n.class_name()
                 << "\n  parent: " << (n.get_parent() ? n.get_parent()->class_name() : std::string{"null"})
                 << std::endl;
       // \todo similarly we could pull the name from variable (and parameter) declarations...
-      name = Rose::Combinatorics::toBase62String(hashContent(n));
+      name = Rose::Combinatorics::toBase62String(hashContent(n, ctx));
     }
 
     return join(mglAnonymousTypeName, name);
@@ -1488,7 +1466,7 @@ namespace
 
   void ExternalMangler::handle(const SgEnumDeclaration& n)
   {
-    std::string                         enumName = handleAnonymousName(n, n.get_name());
+    std::string                         enumName = handleAnonymousName(n, n.get_name(), ctx);
     sg::NotNull<const SgScopeStatement> scope = n.get_scope();
     std::string                         qualifiers = isSgFunctionDefinition(scope)
                                                          ?  std::string{mglElideFunctionScope}
@@ -1503,7 +1481,7 @@ namespace
 
   void ExternalMangler::handle(const SgClassDeclaration& n)
   {
-    std::string className = handleAnonymousName(n, n.get_name());
+    std::string className = handleAnonymousName(n, n.get_name(), ctx);
 
     // \todo how about class/unions in parameter lists? Handle like enums?
 
@@ -1637,6 +1615,7 @@ namespace
     std::size_t operator()(const MangledNameHashKey& key) const
     {
       std::size_t hashval = std::hash<const void*>{}(std::get<0>(key));
+      hashval = hashCombine(hashval, std::hash<const void*>{}(std::get<1>(key).translationUnit));
 
 #if WITH_CUSTOM_LINKAGE_HANDLER
       hashval = hashCombine(hashval, std::hash<std::size_t>{}(addressOf(std::get<1>(key).internalLinkageGen)));
@@ -1654,11 +1633,13 @@ namespace
 
   std::unordered_map<std::string, uint64_t> shortMangledNameCache;
   std::unordered_map<uint64_t, std::string> mangledNameHashCollisionCheckMap;
-  MangledNameHash                           alreadyMangledShort;
+  std::set<std::string>                     renderedMangledNames;
   MangledNameHash                           alreadyMangledLong;
 
   std::string externalName(const SgNode& n, ExternalManglingContext ctx)
   {
+    if (!ctx.translationUnit)
+      ctx.translationUnit = rsa::inferTranslationUnit(n);
     std::string& cached = alreadyMangledLong[{&n, ctx}];
 
     if (cached.size() == 0)
@@ -1747,29 +1728,14 @@ NameShortener hashNames()
   //~ return [w=windowsize](std::string s) -> std::string { return compress(std::move(s), w); };
 //~ }
 
-const std::string& _mangle( const SgNode& n,
-                            NameShortener shorten,
-                            ExternalManglingContext ctx = {}
-                          )
+const std::string& _mangle(const SgNode& n, NameShortener shorten,
+                           ExternalManglingContext ctx = {})
 {
-  std::string& cached = alreadyMangledShort[{&n, ctx}];
-
-  if (cached.size() == 0)
-  {
-    cached = shorten(externalName(n, ctx));
-/*
-    if (cached.size() == 0)
-    {
-      std::cerr << n.get_parent()->get_parent()->unparseToString() << "/" << typeid(*n.get_parent()->get_parent()).name()
-                << "\n  " << externalName(n, withUniqueMain, withReturnType, withPointerToArrayDecay)
-                << "\n  " << cached
-                << std::endl;
-    }
-*/
-    ASSERT_require(cached.size() != 0);
-  }
-
-  return cached;
+  if (!ctx.translationUnit)
+    ctx.translationUnit = inferTranslationUnit(n);
+  const std::string rendered = shorten(externalName(n, ctx));
+  ASSERT_require(!rendered.empty());
+  return *renderedMangledNames.insert(rendered).first;
 }
 
 const std::string& mangle(const SgDeclarationStatement& n, NameShortener shorten, bool withUniqueMain)
@@ -1831,11 +1797,53 @@ void printUnhandledNodes(std::ostream& os)
     os << "    " << s << std::endl;
 }
 
+const std::string&
+mangle(const SgDeclarationStatement& n, const SgSourceFile& translationUnit, NameShortener shorten, bool withUniqueMain)
+{
+  if (isSgFunctionParameterList(&n) || isSgVariableDeclaration(&n) ||
+      isSgStaticAssertionDeclaration(&n) || isSgCtorInitializerList(&n))
+    throw std::runtime_error("unable to mangle type: " + n.class_name());
+  return _mangle(n, std::move(shorten), ExternalManglingContext{withUniqueMain, true, false, &translationUnit});
+}
+
+const std::string&
+mangle(const SgDeclarationStatement* n, const SgSourceFile& translationUnit, NameShortener shorten, bool withUniqueMain)
+{
+  ASSERT_not_null(n);
+  return mangle(*n, translationUnit, std::move(shorten), withUniqueMain);
+}
+
+const std::string&
+mangle(const SgType& n, const SgSourceFile& translationUnit, NameShortener shorten, bool withReturnType, bool withArrayToPointerDecay)
+{
+  return _mangle(n, std::move(shorten), ExternalManglingContext{false, withReturnType, withArrayToPointerDecay, &translationUnit});
+}
+
+const std::string&
+mangle(const SgType* n, const SgSourceFile& translationUnit, NameShortener shorten, bool withReturnType, bool withArrayToPointerDecay)
+{
+  ASSERT_not_null(n);
+  return mangle(*n, translationUnit, std::move(shorten), withReturnType, withArrayToPointerDecay);
+}
+
+const std::string&
+mangle(const SgInitializedName& n, const SgSourceFile& translationUnit, NameShortener shorten)
+{
+  return _mangle(n, std::move(shorten), ExternalManglingContext{false, true, false, &translationUnit});
+}
+
+const std::string&
+mangle(const SgInitializedName* n, const SgSourceFile& translationUnit, NameShortener shorten)
+{
+  ASSERT_not_null(n);
+  return mangle(*n, translationUnit, std::move(shorten));
+}
+
 void clearManglingCache()
 {
   shortMangledNameCache.clear();
   mangledNameHashCollisionCheckMap.clear();
-  alreadyMangledShort.clear();
+  renderedMangledNames.clear();
   alreadyMangledLong.clear();
 }
 

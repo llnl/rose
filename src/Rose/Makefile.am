@@ -320,6 +320,8 @@ librose_partial_la_SOURCES =								\
 	Source/Analysis/CppSpecialMemberAnalysis.C				\
 	Source/Analysis/ExternalMangling.C						\
 	Source/Analysis/ItaniumMangling.C						\
+	Source/Analysis/ManglingTranslationUnit.C						\
+	Source/Analysis/ManglingTranslationUnit.h						\
 	Source/Analysis/Visitor.C								\
 	Source/AST/checker/checker.C								\
 	Source/AST/checker/cmdline.C								\

@@ -17,5 +17,6 @@ namespace Analysis {}
 #include <Rose/Source/Analysis/Visitor.h>
 #include <Rose/Source/Analysis/ExternalMangling.h>
 #include <Rose/Source/Analysis/ItaniumMangling.h>
+#include <Rose/Source/Analysis/ManglingTranslationUnit.h>
 
 #endif /* ROSE_Source_Analysis_H */

@@ -1,8 +1,10 @@
 #include <sage3basic.h>
 #include <Rose/Source/Analysis/ItaniumMangling.h>
 #include <Rose/Diagnostics.h>
+#include <Rose/Source/Analysis/ManglingTranslationUnit.h>
 
 #include <map>
+#include <set>
 #include <algorithm>
 #include <iterator>
 #include <vector>
@@ -43,6 +45,13 @@
 
 namespace
 {
+
+template<class Node>
+std::string mangleExternalIdentity(const Node* node, const SgSourceFile* translationUnit)
+{
+    return translationUnit ? Rose::Source::Analysis::mangle(node, *translationUnit)
+                           : Rose::Source::Analysis::mangle(node);
+}
 
 // =============================================================================
 // Itanium C++ ABI Mangling Constants
@@ -127,11 +136,13 @@ struct CacheKey
 {
     const void* ptr;
     int flags;
+    const SgSourceFile* translationUnit;
 
     bool operator<(const CacheKey& other) const
     {
         if (ptr != other.ptr) return ptr < other.ptr;
-        return flags < other.flags;
+        if (flags != other.flags) return flags < other.flags;
+        return std::less<const SgSourceFile*>{}(translationUnit, other.translationUnit);
     }
 };
 
@@ -142,12 +153,13 @@ struct CacheKey
 //   invalidation hook, or return std::string by value.  No test yet.
 // PRIORITY: low
 std::map<CacheKey, std::string> mangleCache;
+std::map<const SgFunctionDeclaration*, std::set<std::string>> concreteFallbackWarnings;
 
 template <class Mangler>
 const std::string&
-cachedItaniumName(const SgNode& n, int flags, Mangler mangler)
+cachedItaniumName(const SgNode& n, int flags, const SgSourceFile* translationUnit, Mangler mangler)
 {
-    CacheKey key{&n, flags};
+    CacheKey key{&n, flags, translationUnit};
     auto found = mangleCache.find(key);
     if (found != mangleCache.end())
         return found->second;
@@ -207,19 +219,49 @@ struct CompletedClassTemplateKey
     }
 };
 
+std::string namespaceSubstitutionIdentity(const SgNamespaceDefinitionStatement& ns)
+{
+    // Shared types can refer to different scope nodes for the same namespace.
+    // A mangling context still has one semantic namespace prefix per TU.
+    std::string identity;
+    // Cycle detection could be considered if this scope walk gets stuck in
+    // an endless loop; normal namespace scopes form an enclosing-scope tree.
+    const SgScopeStatement* scope = &ns;
+    while (scope && !isSgGlobal(scope))
+    {
+        if (const auto definition = isSgNamespaceDefinitionStatement(scope))
+        {
+            const auto declaration = definition->get_namespaceDeclaration();
+            const std::string name = declaration->get_isUnnamedNamespace()
+                                       ? "<anonymous>" : declaration->get_name().getString();
+            identity = std::to_string(name.size()) + ":" + name + identity;
+        }
+        scope = scope->get_scope();
+    }
+    return identity;
+}
+
 struct SubstitutionTable
 {
+    bool enabled = true;
+    std::map<std::string, int> dependentTypeEntries;
+    std::map<std::string, int> dependentPrefixEntries;
     std::vector<SubstitutionEntry> entries;
     std::map<CompletedClassTemplateKey, int> completedClassTemplateEntries;
+    std::map<std::string, int> namespaceEntries;
 
     void clear()
     {
+        dependentTypeEntries.clear();
+        dependentPrefixEntries.clear();
         entries.clear();
         completedClassTemplateEntries.clear();
+        namespaceEntries.clear();
     }
 
     int find(const SgType* type) const
     {
+        if (!enabled) return -1;
         auto found = std::find_if(entries.begin(), entries.end(),
                                   [type](const SubstitutionEntry& entry) { return entry.matches(type); });
         return found == entries.end() ? -1 : static_cast<int>(std::distance(entries.begin(), found));
@@ -227,6 +269,7 @@ struct SubstitutionTable
 
     int find(const SgScopeStatement* scope) const
     {
+        if (!enabled) return -1;
         auto found = std::find_if(entries.begin(), entries.end(),
                                   [scope](const SubstitutionEntry& entry) { return entry.matches(scope); });
         return found == entries.end() ? -1 : static_cast<int>(std::distance(entries.begin(), found));
@@ -234,13 +277,29 @@ struct SubstitutionTable
 
     int find(const SgNode* node) const
     {
+        if (!enabled) return -1;
         auto found = std::find_if(entries.begin(), entries.end(),
                                   [node](const SubstitutionEntry& entry) { return entry.node == node; });
         return found == entries.end() ? -1 : static_cast<int>(std::distance(entries.begin(), found));
     }
 
+    int findNamespace(const SgNamespaceDefinitionStatement& scope) const
+    {
+        if (!enabled) return -1;
+        const auto found = namespaceEntries.find(namespaceSubstitutionIdentity(scope));
+        return found == namespaceEntries.end() ? -1 : found->second;
+    }
+
+    void addNamespace(const SgNamespaceDefinitionStatement& scope)
+    {
+        if (!enabled) return;
+        namespaceEntries[namespaceSubstitutionIdentity(scope)] = static_cast<int>(entries.size());
+        entries.emplace_back(static_cast<const SgNode*>(nullptr));
+    }
+
     int findTemplateParameter(int pos) const
     {
+        if (!enabled) return -1;
         auto found = std::find_if(entries.begin(), entries.end(),
                                   [pos](const SubstitutionEntry& entry) { return entry.matchesTemplateParameter(pos); });
         return found == entries.end() ? -1 : static_cast<int>(std::distance(entries.begin(), found));
@@ -248,33 +307,39 @@ struct SubstitutionTable
 
     void add(const SgType* type)
     {
+        if (!enabled) return;
         entries.push_back(SubstitutionEntry(type));
     }
 
     void add(const SgScopeStatement* scope)
     {
+        if (!enabled) return;
         entries.push_back(SubstitutionEntry(scope));
     }
 
     void add(const SgNode* node)
     {
+        if (!enabled) return;
         entries.push_back(SubstitutionEntry(node));
     }
 
     void addCompletedClassTemplate(const CompletedClassTemplateKey& key)
     {
+        if (!enabled) return;
         entries.push_back(SubstitutionEntry(static_cast<const SgNode*>(nullptr)));
         completedClassTemplateEntries[key] = static_cast<int>(entries.size() - 1);
     }
 
     int findCompletedClassTemplate(const CompletedClassTemplateKey& key) const
     {
+        if (!enabled) return -1;
         auto found = completedClassTemplateEntries.find(key);
         return found == completedClassTemplateEntries.end() ? -1 : found->second;
     }
 
     void addTemplateParameter(int pos)
     {
+        if (!enabled) return;
         entries.push_back(SubstitutionEntry(pos));
     }
 
@@ -285,12 +350,36 @@ struct SubstitutionTable
     }
 };
 
+// Unsupported syntax is eligible for a concrete signature fallback. Invalid
+// AST invariants and other runtime failures retain their existing errors.
+struct UnsupportedItaniumConstruct: std::runtime_error
+{
+    explicit UnsupportedItaniumConstruct(const std::string& reason): std::runtime_error(reason) {}
+};
+
+struct AliasArgumentGroup
+{
+    bool pack = false;
+    std::vector<const SgTemplateArgument*> arguments;
+};
+
+struct AliasBindings
+{
+    std::map<const SgNonrealDecl*, AliasArgumentGroup> types;
+    std::map<const SgInitializedName*, AliasArgumentGroup> values;
+};
+
 // Per-mangling state is intentionally explicit.  A public mangle operation
 // owns one context and passes it through every recursive helper; this avoids
 // thread-local state leaking substitutions between otherwise independent calls.
 struct ManglingContext {
+    explicit ManglingContext(const SgSourceFile* unit = nullptr): translationUnit(unit) {}
+    const SgSourceFile* translationUnit;
     SubstitutionTable substitutions;
     int templateParameterPositionOffset = 0;
+    bool buildingDependentTypeKey = false;
+    bool structuralSignatureTypes = false;
+    std::vector<AliasBindings> aliasBindings;
 };
 
 /// Itanium sequence identifiers are base 36, with uppercase letters for
@@ -313,8 +402,11 @@ encodeSequenceId(int value)
 // =============================================================================
 
 std::string mangleType(ManglingContext& context, sg::NotNull<const SgType> type, bool withReturnType, bool withArrayToPointerDecay);
+std::string mangleInternalLinkage(sg::NotNull<const SgLocatedNode> node, bool useRoseExtension,
+                                 const SgSourceFile* translationUnit);
 std::string mangleName(const std::string& name);
 std::string mangleTemplateArguments(ManglingContext& context, const SgTemplateArgumentPtrList& args);
+std::string mangleDependentExpression(ManglingContext& context, sg::NotNull<const SgExpression> expression, bool booleanArgument = false);
 std::string mangleQualifiedName(ManglingContext& context, const SgFunctionDeclaration& decl, bool localLinkage = false);
 std::string mangleNestedEncodedName(ManglingContext& context, const SgScopeStatement& scope, const std::string& encodedName, const std::string& memberQualifiers = "", bool localLinkage = false);
 std::string mangleNestedName(ManglingContext& context, const SgScopeStatement& scope, const std::string& name, const std::string& memberQualifiers = "", bool localLinkage = false);
@@ -322,9 +414,108 @@ std::string mangleFunctionParameters(ManglingContext& context, const SgFunctionD
                                      bool arrayToPointerDecay,
                                      const SgFunctionDeclaration* templateInstantiation = nullptr);
 std::string standardClassSubstitution(const SgTemplateInstantiationDecl& classDecl);
+bool containsDependentType(const SgType& type);
+
+struct BoundAliasArgument
+{
+    bool found = false;
+    std::size_t frame = 0;
+    AliasArgumentGroup group;
+};
+
+BoundAliasArgument
+boundAliasType(const ManglingContext& context, const SgNonrealDecl* declaration)
+{
+    for (std::size_t i = context.aliasBindings.size(); i > 0; --i)
+    {
+        const auto found = context.aliasBindings[i - 1].types.find(declaration);
+        if (found != context.aliasBindings[i - 1].types.end())
+            return {true, i - 1, found->second};
+    }
+    return {};
+}
+
+template<class Encode>
+std::string
+encodeBoundAliasArgument(ManglingContext& context, const BoundAliasArgument& binding, Encode encode)
+{
+    // Arguments belong to the environment outside the alias that binds them.
+    // This also handles nested uses of the same alias without self-recursion.
+    struct RestoreBindings
+    {
+        ManglingContext& context;
+        std::vector<AliasBindings> saved;
+        ~RestoreBindings() { context.aliasBindings = std::move(saved); }
+    } restore{context, context.aliasBindings};
+    context.aliasBindings.resize(binding.frame);
+    return encode();
+}
+
+AliasBindings
+makeAliasBindings(const SgTemplateInstantiationTypedefDeclaration& alias)
+{
+    const auto declaration = alias.get_templateDeclaration();
+    if (!declaration)
+        throw UnsupportedItaniumConstruct("Alias template has no parameter declaration");
+    const auto& parameters = declaration->get_templateParameters();
+    const auto& arguments = alias.get_templateArguments();
+    AliasBindings bindings;
+    std::size_t argumentIndex = 0;
+    unsigned packs = 0;
+    for (const auto parameter: parameters)
+    {
+        if (argumentIndex >= arguments.size())
+            throw UnsupportedItaniumConstruct("Alias template is missing an argument or default");
+        AliasArgumentGroup group;
+        group.pack = arguments[argumentIndex]->get_argumentType() == SgTemplateArgument::start_of_pack_expansion_argument;
+        if (group.pack)
+        {
+            if (++packs > 1)
+                throw UnsupportedItaniumConstruct("Multiple alias parameter packs are unsupported");
+            ++argumentIndex;
+            while (argumentIndex < arguments.size() && arguments[argumentIndex]->get_is_pack_element())
+                group.arguments.push_back(arguments[argumentIndex++]);
+        }
+        else
+            group.arguments.push_back(arguments[argumentIndex++]);
+        if (parameter->get_parameterType() == SgTemplateParameter::type_parameter)
+        {
+            const auto type = isSgNonrealType(parameter->get_type());
+            const auto formal = type ? isSgNonrealDecl(type->get_declaration()) : nullptr;
+            if (!formal || !formal->get_is_template_param())
+                throw UnsupportedItaniumConstruct("Alias formal type is not represented as a template parameter");
+            // The formal and its uses share this identity even when ROSE puts
+            // the parameter's declaration scope under an unexpected class.
+            bindings.types[formal] = group;
+        }
+        else if (parameter->get_parameterType() == SgTemplateParameter::nontype_parameter && parameter->get_initializedName())
+            bindings.values[parameter->get_initializedName()] = group;
+        else
+            throw UnsupportedItaniumConstruct("Unsupported alias template parameter kind");
+    }
+    if (argumentIndex != arguments.size())
+        throw UnsupportedItaniumConstruct("Unmatched alias template arguments");
+    return bindings;
+}
+
+template<class Encode>
+std::string
+encodeAlias(ManglingContext& context, const SgTypedefType& type, Encode encode)
+{
+    const auto alias = isSgTemplateInstantiationTypedefDeclaration(type.get_declaration());
+    if (!alias || !containsDependentType(*type.get_base_type())) return encode();
+    struct RestoreBindings
+    {
+        ManglingContext& context;
+        std::size_t size;
+        ~RestoreBindings() { context.aliasBindings.resize(size); }
+    } restore{context, context.aliasBindings.size()};
+    context.aliasBindings.push_back(makeAliasBindings(*alias));
+    return encode();
+}
 
 CompletedClassTemplateKey
-completedClassTemplateKey(const SgTemplateInstantiationDecl& classDecl)
+completedClassTemplateKey(const SgTemplateInstantiationDecl& classDecl, const ManglingContext& context)
 {
     sg::NotNull<const SgTemplateClassDeclaration> templateDecl = classDecl.get_templateDeclaration();
 
@@ -334,7 +525,8 @@ completedClassTemplateKey(const SgTemplateInstantiationDecl& classDecl)
     // This encoding is solely a semantic identity key.  Use an isolated
     // context so computing it cannot consume candidates in the ABI encoding
     // currently being produced.
-    ManglingContext keyContext;
+    ManglingContext keyContext(context.translationUnit);
+    keyContext.aliasBindings = context.aliasBindings;
 
     return { templateDecl, mangleTemplateArguments(keyContext, classDecl.get_templateArguments()) };
 }
@@ -343,19 +535,49 @@ completedClassTemplateKey(const SgTemplateInstantiationDecl& classDecl)
 // Type canonicalization
 // =============================================================================
 
+bool
+containsDependentExpression(const SgExpression& expression)
+{
+    if (isSgNonrealRefExp(&expression) || isSgTemplateParameterVal(&expression)) return true;
+    if (const auto reference = isSgFunctionParameterRefExp(&expression))
+        if (reference->get_parameter_type() && containsDependentType(*reference->get_parameter_type())) return true;
+    if (const auto reference = isSgVarRefExp(&expression))
+        if (containsDependentType(*reference->get_symbol()->get_declaration()->get_type())) return true;
+    if (const auto size = isSgSizeOfOp(&expression))
+        if (size->get_operand_type() && containsDependentType(*size->get_operand_type())) return true;
+    if (const auto alignment = isSgAlignOfOp(&expression))
+        if (alignment->get_operand_type() && containsDependentType(*alignment->get_operand_type())) return true;
+    for (const auto child: expression.get_traversalSuccessorContainer())
+        if (const auto operand = isSgExpression(child))
+            if (containsDependentExpression(*operand)) return true;
+    return false;
+}
+
 sg::NotNull<const SgType>
 getCanonicalType(sg::NotNull<const SgType> type)
 {
     // A resolved decltype is an alias of its expression's type, just like a
-    // typedef. Canonicalize both before substitution lookup so aliases share
+    // typedef. Dependent decltype calls retain their expression instead.
+    // Canonicalize resolved types before substitution lookup so aliases share
     // the underlying type's substitution entry.
     for (;;)
     {
-        type = type->stripType(SgType::STRIP_TYPEDEF_TYPE);
+        if (const auto alias = isSgTypedefType(type))
+        {
+            if (isSgTemplateInstantiationTypedefDeclaration(alias->get_declaration()))
+                return type;
+            type = alias->get_base_type();
+            continue;
+        }
         const SgDeclType* declType = isSgDeclType(type);
         if (!declType)
             return type;
         const SgType* base = declType->get_base_type();
+        const SgExpression* expression = declType->get_base_expression();
+        // Preserve dependent expressions even when their result type is known.
+        // Resolving that result alone would discard the template's ABI pattern.
+        if ((base && isSgTypeUnknown(base)) || (expression && containsDependentExpression(*expression)))
+            return type;
         if (!base || base == type)
             throw std::runtime_error("Unresolved decltype in Itanium mangling");
         type = base;
@@ -382,14 +604,14 @@ std::string mangleTemplateParameterType(int position)
 }
 
 std::string
-mangleTemplateParameterUse(ManglingContext& context, int rawPosition)
+mangleTemplateParameterUse(ManglingContext& context, int rawPosition, bool applyOffset = true)
 {
     // TODO(itanium-review): the offset/fallback heuristic below guesses the parameter level from the
     //   enclosing class template.  Replace with explicit (level, position) from the template parameter.
     //   Test: none dedicated; indirectly ItaniumMangling_templates, ItaniumMangling_ctor_substitution.
     //   ABI:  Template Parameters (#mangle.template-param)
     // PRIORITY: LOW
-    int position = rawPosition - context.templateParameterPositionOffset;
+    int position = rawPosition - (applyOffset ? context.templateParameterPositionOffset : 0);
     if (position < 0)
         position = rawPosition;
 
@@ -422,15 +644,7 @@ std::string roseIdentityToken(const std::string& value)
 /// Check if a function declaration has static storage (internal linkage)
 bool isStaticFunction(const SgFunctionDeclaration& funcDecl)
 {
-    if (isSgMemberFunctionDeclaration(&funcDecl))
-      return false;
-
-    // Check the storage modifier
-    // ROSE getters are const methods returning non-const references
-    const SgDeclarationModifier& declMod = funcDecl.get_declarationModifier();
-    const SgStorageModifier& storageMod = declMod.get_storageModifier();
-
-    return storageMod.isStatic();
+    return Rose::Source::Analysis::functionHasStaticLinkage(funcDecl);
 }
 
 /// Check whether a variable declaration has internal linkage.
@@ -559,7 +773,7 @@ findEnclosingFunctionDeclaration(const SgInitializedName& var)
 // suffix is deliberately limited to non-linker-visible entities; ordinary
 // compiler-visible symbols remain ABI-compatible.
 std::string
-mangleRoseLocalIdentity(const SgInitializedName& name)
+mangleRoseLocalIdentity(const SgInitializedName& name, const SgSourceFile* translationUnit)
 {
     std::string ordinal;
 
@@ -587,7 +801,7 @@ mangleRoseLocalIdentity(const SgInitializedName& name)
 
         try
         {
-            externalIdentity = Rose::Source::Analysis::mangle(&name);
+            externalIdentity = mangleExternalIdentity(&name, translationUnit);
         }
         catch (const std::exception&)
         {
@@ -620,7 +834,8 @@ mangleRoseLocalIdentity(const SgInitializedName& name)
 // The function signature plus parameter position is stable across translation
 // units; likewise, the class-qualified field spelling is stable for a member.
 std::string
-mangleRoseParameterIdentity(const SgInitializedName& name, const SgFunctionDeclaration& function)
+mangleRoseParameterIdentity(const SgInitializedName& name, const SgFunctionDeclaration& function,
+                            const SgSourceFile* translationUnit)
 {
     sg::NotNull<const SgFunctionParameterList> parameters = function.get_parameterList();
     const SgInitializedNamePtrList& names = parameters->get_args();
@@ -630,7 +845,7 @@ mangleRoseParameterIdentity(const SgInitializedName& name, const SgFunctionDecla
         throw std::runtime_error("Initialized name is not a function parameter");
 
     const std::size_t  position = std::distance(names.begin(), found);
-    ManglingContext    context;
+    ManglingContext    context(translationUnit);
 
     // Both operations add substitution candidates.  Keep their order explicit:
     // C++ does not sequence the operands of operator+.
@@ -646,7 +861,8 @@ mangleRoseParameterIdentity(const SgInitializedName& name, const SgFunctionDecla
     // lexical scope: compiler-generated template parameters are sometimes
     // given global scope despite belonging to a function.
     if (isStaticFunction(function) || isInAnonymousNamespace(function.get_scope()))
-        oss << mangleRoseLocalIdentity(name);
+        oss << mangleRoseLocalIdentity(name, translationUnit)
+            << mangleInternalLinkage(&function, true, translationUnit);
 
     return oss.str();
 }
@@ -681,7 +897,8 @@ mangleRoseDeclarationIdentity( const SgDeclarationStatement& decl,
 
 std::string
 mangleRoseExternalDeclarationIdentity( const SgDeclarationStatement& decl,
-                                       const std::string& category
+                                       const std::string& category,
+                                       const SgSourceFile* translationUnit
                                      )
 {
     try
@@ -690,7 +907,7 @@ mangleRoseExternalDeclarationIdentity( const SgDeclarationStatement& decl,
                + ITANIUM_ROSE_EXT
                + category
                + "_external_"
-               + roseIdentityToken(Rose::Source::Analysis::mangle(&decl))
+               + roseIdentityToken(mangleExternalIdentity(&decl, translationUnit))
                );
     }
     catch (const std::exception&)
@@ -699,65 +916,24 @@ mangleRoseExternalDeclarationIdentity( const SgDeclarationStatement& decl,
     }
 }
 
-const SgFunctionDeclaration*
-getTemplatePatternDeclaration(const SgFunctionDeclaration& funcDecl);
-
-// Synthesized nondefining declarations can have NULL_FILE even when their
-// compiler-generated flag is unset. Such locations cannot identify a TU.
-const Sg_File_Info*
-internalLinkageFileInfo(const SgLocatedNode& node)
-{
-    const Sg_File_Info* info = node.get_file_info();
-    if (!info || info->isCompilerGenerated())
-        return nullptr;
-    const std::string filename = info->get_filenameString();
-    if (filename.empty() || filename == "NULL_FILE" || filename == "compilerGenerated")
-        return nullptr;
-    return info;
-}
-
-const Sg_File_Info*
-internalLinkageDeclarationFileInfo(const SgLocatedNode& node)
-{
-    if (const Sg_File_Info* info = internalLinkageFileInfo(node))
-        return info;
-    if (const SgDeclarationStatement* declaration = isSgDeclarationStatement(&node))
-    {
-        if (const SgDeclarationStatement* defining = declaration->get_definingDeclaration())
-            return internalLinkageFileInfo(*defining);
-    }
-    return nullptr;
-}
-
 /// Generate internal linkage suffix for static entities
 /// Itanium ABI standard: uses 'L' prefix to indicate internal linkage
 /// ROSE extension: adds _R<filename> to disambiguate across translation units
 /// @param node The node to get filename from
 /// @param useRoseExtension If true, append ROSE extension with filename
 std::string
-mangleInternalLinkage(sg::NotNull<const SgLocatedNode> node, bool useRoseExtension)
+mangleInternalLinkage(sg::NotNull<const SgLocatedNode> node, bool useRoseExtension,
+                     const SgSourceFile* translationUnit = nullptr)
 {
     if (!useRoseExtension)
-        return "";  // Standard Itanium ABI doesn't add file info
-
-    // Canonical nondefining declarations may be synthesized without a source
-    // location. Use their definition before falling back to a template pattern.
-    // This also applies to unique main and the C/C-linkage paths below.
-    const Sg_File_Info* fileInfo = internalLinkageDeclarationFileInfo(*node);
-    if (!fileInfo)
-    {
-        if (const SgFunctionDeclaration* function = isSgFunctionDeclaration(node))
-        {
-            if (const SgFunctionDeclaration* pattern = getTemplatePatternDeclaration(*function))
-                fileInfo = internalLinkageDeclarationFileInfo(*pattern);
-        }
-    }
-    if (!fileInfo)
-        throw std::runtime_error("Cannot mangle internal linkage without source filename: " +
+        return "";
+    if (!translationUnit)
+        translationUnit = Rose::Source::Analysis::inferTranslationUnit(*node);
+    const std::string filename = Rose::Source::Analysis::translationUnitFilename(translationUnit);
+    if (filename.empty())
+        throw std::runtime_error("Cannot mangle internal linkage without translation-unit context: " +
                                  node->class_name());
-
-    // Return ROSE extension: _R<mangled_filename>
-    return Rose::Source::Analysis::itaniumLocalLinkageSuffix(fileInfo->get_filenameString());
+    return Rose::Source::Analysis::itaniumLocalLinkageSuffix(filename);
 }
 
 // =============================================================================
@@ -814,6 +990,62 @@ classSubstitutionKey(const SgClassDeclaration& classDecl)
     return &classDecl;
 }
 
+// Local identities use the complete owner name, including ROSE extensions.
+// Find the nearest function: a member of a local class may itself own locals.
+const SgFunctionDefinition*
+localFunctionScope(const std::vector<const SgScopeStatement*>& scopes)
+{
+    for (const SgScopeStatement* scope : scopes)
+        if (const SgFunctionDefinition* function = isSgFunctionDefinition(scope))
+            return function;
+    return nullptr;
+}
+
+// Owned-child positions distinguish repeated local names without depending on
+// addresses, query order, or compiler-generated source locations. Prefer the
+// defining declaration because synthetic first declarations may not be owned
+// traversal children. All members of an outer local class share its anchor.
+std::string
+localDiscriminator(const SgClassDeclaration& declaration, const SgFunctionDefinition& owner)
+{
+    const SgNode* anchor = &declaration;
+    if (const SgClassDeclaration* definition = isSgClassDeclaration(declaration.get_definingDeclaration()))
+        anchor = definition;
+    else
+        anchor = classSubstitutionKey(declaration);
+
+    std::vector<std::size_t> positions;
+    for (const SgNode* node = anchor; node != &owner; node = node->get_parent())
+    {
+        const SgNode* parent = node->get_parent();
+        if (!parent)
+            throw UnsupportedItaniumConstruct("Local class has no lexical path to its enclosing function");
+        const auto children = parent->get_traversalSuccessorContainer();
+        const auto found = std::find(children.begin(), children.end(), node);
+        if (found == children.end())
+            throw UnsupportedItaniumConstruct("Local class is not an owned child of its lexical parent");
+        positions.push_back(std::distance(children.begin(), found));
+    }
+
+    // Parent-chain cycle detection could be considered if malformed ASTs cause
+    // this walk to get stuck in an endless loop.
+    std::ostringstream result;
+    for (auto position = positions.rbegin(); position != positions.rend(); ++position)
+        result << *position << '_';
+    return result.str();
+}
+
+std::string
+localOwnerName(const SgFunctionDefinition& owner, const SgSourceFile* translationUnit)
+{
+    const SgFunctionDeclaration* declaration = owner.get_declaration();
+    // Always qualify main here: class/type/field APIs have no unique-main
+    // option, and their identities must agree across APIs and translation units.
+    if (translationUnit)
+        return Rose::Source::Analysis::itaniumName(declaration, *translationUnit, true);
+    return Rose::Source::Analysis::itaniumName(declaration, true);
+}
+
 bool
 isStdNamespace(const SgNamespaceDefinitionStatement& ns)
 {
@@ -846,10 +1078,41 @@ mangleNestedEncodedNameWithCallback( ManglingContext& context,
                                      const SgScopeStatement& scope,
                                      EncodedNameCallback encodeName,
                                      const std::string& memberQualifiers = "",
-                                     bool localLinkage = false
+                                     bool localLinkage = false,
+                                     const SgClassDeclaration* localClass = nullptr
                                    )
 {
     std::vector<const SgScopeStatement*> scopes = getScopeHierarchy(scope);
+
+    if (const SgFunctionDefinition* owner = localFunctionScope(scopes))
+    {
+        // Retain only classes inside this function. Namespaces and enclosing
+        // classes outside it are already represented by the full owner name.
+        std::vector<const SgClassDeclaration*> classes;
+        for (const SgScopeStatement* nested : scopes)
+        {
+            if (nested == owner)
+                break;
+            if (const SgClassDefinition* definition = isSgClassDefinition(nested))
+                classes.push_back(definition->get_declaration());
+        }
+        const SgClassDeclaration* anchor = classes.empty() ? localClass : classes.back();
+        if (!anchor)
+            throw UnsupportedItaniumConstruct("Local entity has no class discriminator anchor");
+        const std::string ownerName = localOwnerName(*owner, context.translationUnit);
+        std::ostringstream result;
+        result << "_Rlocal_" << ownerName.size() << '_' << ownerName << '_'
+               << localDiscriminator(*anchor, *owner) << ABI_NESTED_BEGIN << memberQualifiers;
+        for (auto declaration = classes.rbegin(); declaration != classes.rend(); ++declaration)
+        {
+            result << mangleClassUnqualifiedName(context, **declaration);
+            context.substitutions.add(classSubstitutionKey(**declaration));
+        }
+        if (localLinkage)
+            result << ABI_LOCAL_LINKAGE;
+        result << encodeName() << ABI_NESTED_END;
+        return result.str();
+    }
 
     // DONE(itanium-review): candidate order.  The ABI numbers candidates in order of appearance:
     //   prefix scopes, then the template prefix (e.g. ns::f, ns::Box), then the template arguments.
@@ -885,13 +1148,6 @@ mangleNestedEncodedNameWithCallback( ManglingContext& context,
     oss << ABI_NESTED_BEGIN;
     oss << memberQualifiers;
 
-    // TODO(itanium-review): only namespaces and classes are emitted below; any other scope kind
-    //   (function-local classes, SgBasicBlock, SgFunctionDefinition, template class definitions)
-    //   is silently skipped, so local classes of the same name in different functions collide.
-    //   The ABI uses the local-name encoding Z <function encoding> E <entity>.  No test yet.
-    //   ABI:  Scope Encoding (#mangling-scope; grammar of <local-name>), Closure Types (#closure-types)
-    // PRIORITY: LOW
-
     // Process scopes outermost first.  A previously registered class is a
     // candidate for its complete qualified prefix, not merely for the class
     // component.  Thus, after seeing ns::A, ns::A::B must use S0_ for ns::A
@@ -912,7 +1168,7 @@ mangleNestedEncodedNameWithCallback( ManglingContext& context,
             int substIndex = -1;
 
             if (const SgTemplateInstantiationDecl* tmplClass = isSgTemplateInstantiationDecl(classDecl))
-                substIndex = context.substitutions.findCompletedClassTemplate(completedClassTemplateKey(*tmplClass));
+                substIndex = context.substitutions.findCompletedClassTemplate(completedClassTemplateKey(*tmplClass, context));
             else
                 substIndex = context.substitutions.find(classSubstitutionKey(*classDecl));
 
@@ -961,7 +1217,7 @@ mangleNestedEncodedNameWithCallback( ManglingContext& context,
                                 if (standard == ABI_STD_ALLOCATOR || standard == ABI_STD_BASIC_STRING)
                                 {
                                     oss << mangleTemplateArguments(context, nextTemplate->get_templateArguments());
-                                    context.substitutions.addCompletedClassTemplate(completedClassTemplateKey(*nextTemplate));
+                                    context.substitutions.addCompletedClassTemplate(completedClassTemplateKey(*nextTemplate, context));
                                 }
 
                                 ++scopeIndex;
@@ -978,7 +1234,9 @@ mangleNestedEncodedNameWithCallback( ManglingContext& context,
 
         // Check if this scope is already in the substitution table
         // SubstitutionTable now stores const pointers
-        int substIndex = context.substitutions.find(s);
+        const auto namespaceScope = isSgNamespaceDefinitionStatement(s);
+        int substIndex = namespaceScope ? context.substitutions.findNamespace(*namespaceScope)
+                                        : context.substitutions.find(s);
         if (substIndex >= 0)
         {
             // Use substitution instead of encoding again
@@ -1000,7 +1258,7 @@ mangleNestedEncodedNameWithCallback( ManglingContext& context,
 
                 // The ABI permits the anonymous namespace spelling as a
                 // substitution candidate too; omitting it shifts later IDs.
-                context.substitutions.add(s);
+                context.substitutions.addNamespace(*ns);
             }
             else if (const SgClassDefinition* classDef = isSgClassDefinition(s))
             {
@@ -1010,7 +1268,7 @@ mangleNestedEncodedNameWithCallback( ManglingContext& context,
 
                 if (const SgTemplateInstantiationDecl* tmplClass = isSgTemplateInstantiationDecl(classDecl))
                 {
-                    const CompletedClassTemplateKey completedKey = completedClassTemplateKey(*tmplClass);
+                    const CompletedClassTemplateKey completedKey = completedClassTemplateKey(*tmplClass, context);
                     const int completedIndex = context.substitutions.findCompletedClassTemplate(completedKey);
 
                     if (completedIndex >= 0)
@@ -1401,6 +1659,22 @@ std::string
 mangleFunctionParameterType(ManglingContext& context, sg::NotNull<const SgType> parameterType)
 {
     parameterType = stripTopLevelFunctionParameterQualifiers(getCanonicalType(parameterType));
+    if (const auto alias = isSgTypedefType(parameterType))
+        return encodeAlias(context, *alias, [&]() { return mangleFunctionParameterType(context, alias->get_base_type()); });
+    if (const auto nonreal = isSgNonrealType(parameterType))
+    {
+        const auto binding = boundAliasType(context, isSgNonrealDecl(nonreal->get_declaration()));
+        if (binding.found)
+        {
+            if (binding.group.pack || binding.group.arguments.size() != 1 ||
+                binding.group.arguments.front()->get_argumentType() != SgTemplateArgument::type_argument)
+                throw UnsupportedItaniumConstruct("Unsupported alias parameter adjustment");
+            return encodeBoundAliasArgument(context, binding, [&]()
+            {
+                return mangleFunctionParameterType(context, binding.group.arguments.front()->get_type());
+            });
+        }
+    }
 
     // Parameter types undergo exactly one adjustment: an array or function
     // parameter decays to a pointer, but constructors below that pointer keep
@@ -1430,6 +1704,29 @@ templateParameterPosition(const SgType& type)
 bool
 isTemplateParameterPack(const SgFunctionDeclaration& instantiation, const SgType& parameterType)
 {
+    const SgType* canonicalType = getCanonicalType(&parameterType);
+    if (const auto modifier = isSgModifierType(canonicalType))
+        return isTemplateParameterPack(instantiation, *modifier->get_base_type());
+    if (const auto pointer = isSgPointerType(canonicalType))
+        return isTemplateParameterPack(instantiation, *pointer->get_base_type());
+    if (const auto reference = isSgReferenceType(canonicalType))
+        return isTemplateParameterPack(instantiation, *reference->get_base_type());
+    if (const auto reference = isSgRvalueReferenceType(canonicalType))
+        return isTemplateParameterPack(instantiation, *reference->get_base_type());
+    if (const auto nonreal = isSgNonrealType(canonicalType))
+    {
+        const auto declaration = isSgNonrealDecl(nonreal->get_declaration());
+        const auto scope = declaration ? declaration->get_scope() : nullptr;
+        const auto owner = scope ? isSgNonrealDecl(scope->get_parent()) : nullptr;
+        if (declaration && declaration->get_is_class_member() && owner &&
+            isTemplateParameterPack(instantiation, *owner->get_type()))
+            return true;
+        if (declaration)
+            for (const auto argument: declaration->get_tpl_args())
+                if (argument->get_argumentType() == SgTemplateArgument::type_argument &&
+                    isTemplateParameterPack(instantiation, *argument->get_type()))
+                    return true;
+    }
     const int position = templateParameterPosition(*getCanonicalType(&parameterType));
     if (position < 0)
         return false;
@@ -1503,10 +1800,19 @@ std::string
 mangleTemplateFunctionSignature(ManglingContext& context, const SgFunctionDeclaration& funcDecl)
 {
     const SgFunctionDeclaration* patternDecl = getTemplatePatternDeclaration(funcDecl);
+    if (!patternDecl && funcDecl.isTemplateFunction() &&
+        (isSgTemplateInstantiationFunctionDecl(&funcDecl) || isSgTemplateInstantiationMemberFunctionDecl(&funcDecl)))
+        throw UnsupportedItaniumConstruct("Template signature pattern is unavailable");
     if (!patternDecl || !funcDecl.isTemplateFunction())
         return mangleFunctionParameters(context, funcDecl, true);
 
-    int savedOffset = context.templateParameterPositionOffset;
+    // Restore the signature context even when a dependent type is rejected.
+    struct RestoreOffset
+    {
+        int& offset;
+        int saved;
+        ~RestoreOffset() { offset = saved; }
+    } restoreOffset{context.templateParameterPositionOffset, context.templateParameterPositionOffset};
     if (const SgTemplateInstantiationMemberFunctionDecl* tmplMember = isSgTemplateInstantiationMemberFunctionDecl(&funcDecl))
     {
         if (const SgClassDefinition* classDef = isSgClassDefinition(tmplMember->get_scope()))
@@ -1521,7 +1827,6 @@ mangleTemplateFunctionSignature(ManglingContext& context, const SgFunctionDeclar
         oss << mangleType(context, funcType->get_return_type(), true, false);
 
     oss << mangleFunctionParameters(context, *patternDecl, true, &funcDecl);
-    context.templateParameterPositionOffset = savedOffset;
     return oss.str();
 }
 
@@ -1672,15 +1977,31 @@ mangleTemplateArgument(ManglingContext& context, sg::NotNull<const SgTemplateArg
                 // valid AST form, but it needs ABI support beyond the
                 // constant-expression encoding implemented below.
                 sg::NotNull<const SgInitializedName> initializedName = arg->get_initializedName();
-                throw std::runtime_error( "Itanium mangling does not support non-type template arguments "
+                throw UnsupportedItaniumConstruct( "Itanium mangling does not support non-type template arguments "
                                           "represented by SgInitializedName: "
                                         + initializedName->get_name().getString()
                                         );
             }
 
+            if (const auto reference = isSgVarRefExp(expr))
+            {
+                const auto declaration = reference->get_symbol()->get_declaration();
+                for (std::size_t i = context.aliasBindings.size(); i > 0; --i)
+                {
+                    const auto found = context.aliasBindings[i - 1].values.find(declaration);
+                    if (found == context.aliasBindings[i - 1].values.end()) continue;
+                    BoundAliasArgument binding{true, i - 1, found->second};
+                    if (binding.group.pack || binding.group.arguments.size() != 1)
+                        throw UnsupportedItaniumConstruct("Unsupported non-type alias parameter pack");
+                    return encodeBoundAliasArgument(context, binding, [&]()
+                    {
+                        return mangleTemplateArgument(context, binding.group.arguments.front());
+                    });
+                }
+            }
             std::string value = extractConstantValue(expr);
             if (value.empty())
-                throw std::runtime_error("Unsupported non-type template argument: " + expr->class_name());
+                return "X" + mangleDependentExpression(context, expr, isSgTypeBool(expr->get_type()) != nullptr) + "E";
 
             if (!value.empty() && value[0] == '-')
                 value = "n" + value.substr(1);
@@ -1734,7 +2055,22 @@ mangleTemplateArguments(ManglingContext& context, const SgTemplateArgumentPtrLis
                 if (!maybePack->get_is_pack_element())
                     break;
 
-                oss << mangleTemplateArgument(context, maybePack);
+                const auto type = maybePack->get_argumentType() == SgTemplateArgument::type_argument
+                                ? isSgNonrealType(maybePack->get_type()) : nullptr;
+                const auto declaration = type ? isSgNonrealDecl(type->get_declaration()) : nullptr;
+                const auto binding = boundAliasType(context, declaration);
+                if (binding.found && binding.group.pack)
+                {
+                    oss << encodeBoundAliasArgument(context, binding, [&]()
+                    {
+                        std::string result;
+                        for (const auto argument: binding.group.arguments)
+                            result += mangleTemplateArgument(context, argument);
+                        return result;
+                    });
+                }
+                else
+                    oss << mangleTemplateArgument(context, maybePack);
                 ++i;
             }
 
@@ -1800,6 +2136,120 @@ standardClassSubstitution(const SgTemplateInstantiationDecl& classDecl)
 }
 
 // Helper struct for dispatching type mangling using ROSE sg::dispatch
+// Encode the call-expression subset needed by dependent decltype signatures.
+// Names in expressions use the ABI's unresolved-name grammar: the callee's
+// template prefix is not a type/name substitution candidate. Template argument
+// types and the completed decltype type still participate in substitutions.
+struct DependentExpressionMangler: sg::DispatchHandler<std::string>
+{
+    ManglingContext& context;
+
+    bool booleanArgument;
+    explicit DependentExpressionMangler(ManglingContext& ctx, bool boolean): context(ctx), booleanArgument(boolean) {}
+
+    void handle(const SgNode& node)
+    {
+        throw UnsupportedItaniumConstruct("Unsupported dependent expression: " + node.class_name());
+    }
+
+    void handle(const SgFunctionCallExp& call)
+    {
+        res = "cl" + mangleDependentExpression(context, call.get_function());
+        const SgExprListExp* arguments = call.get_args();
+        if (!arguments)
+            throw std::runtime_error("Dependent decltype call has no argument list");
+        for (sg::NotNull<const SgExpression> argument: arguments->get_expressions())
+            res += mangleDependentExpression(context, argument);
+        res += "E";
+    }
+
+    void handle(const SgNonrealRefExp& reference)
+    {
+        const SgNonrealSymbol* symbol = reference.get_symbol();
+        const SgNonrealDecl* declaration = symbol ? symbol->get_declaration() : nullptr;
+        if (declaration && declaration->get_is_class_member() && !declaration->get_is_nonreal_function())
+        {
+            const auto scope = declaration->get_scope();
+            const auto owner = scope ? isSgNonrealDecl(scope->get_parent()) : nullptr;
+            if (!owner || !declaration->get_tpl_args().empty())
+                throw UnsupportedItaniumConstruct("Unsupported dependent static-member expression");
+            res = "sr" + mangleType(context, owner->get_type(), true, false) + mangleName(declaration->get_name().getString());
+            return;
+        }
+        if (!declaration || !declaration->get_is_nonreal_function())
+            throw UnsupportedItaniumConstruct("Dependent expression is not a supported function-template reference");
+        if (reference.get_name_qualification_length() || reference.get_global_qualification_required() ||
+            declaration->get_is_class_member())
+            throw UnsupportedItaniumConstruct("Unsupported qualified function reference in dependent decltype");
+        const std::string name = declaration->get_name().getString();
+        if (name.empty() || declaration->get_tpl_args().empty())
+            throw UnsupportedItaniumConstruct("Dependent decltype function reference lacks its name or template arguments");
+        res = mangleName(name) + mangleTemplateArguments(context, declaration->get_tpl_args());
+    }
+
+    void handle(const SgCastExp& cast)
+    {
+        const auto reference = isSgNonrealRefExp(cast.get_operand());
+        const auto symbol = reference ? reference->get_symbol() : nullptr;
+        const auto declaration = symbol ? symbol->get_declaration() : nullptr;
+        if (booleanArgument && isSgTypeBool(cast.get_type()) &&
+            cast.get_cast_type() == SgCastExp::e_C_style_cast &&
+            cast.get_file_info()->isCompilerGenerated() && declaration && declaration->get_is_class_member())
+        {
+            // ROSE uses C-style cast nodes for synthesized Boolean conversions.
+            // In this narrow template-argument case, the source expression is
+            // the dependent static member; GCC does not encode an explicit cast.
+            res = mangleDependentExpression(context, cast.get_operand());
+            return;
+        }
+        throw UnsupportedItaniumConstruct("Unsupported explicit or ambiguous cast in dependent expression: SgCastExp");
+    }
+
+    void handle(const SgVarRefExp& reference)
+    {
+        const auto declaration = reference.get_symbol()->get_declaration();
+        for (std::size_t i = context.aliasBindings.size(); i > 0; --i)
+        {
+            const auto found = context.aliasBindings[i - 1].values.find(declaration);
+            if (found == context.aliasBindings[i - 1].values.end()) continue;
+            BoundAliasArgument binding{true, i - 1, found->second};
+            if (binding.group.pack || binding.group.arguments.size() != 1 ||
+                !binding.group.arguments.front()->get_expression())
+                throw UnsupportedItaniumConstruct("Unsupported non-type alias binding");
+            res = encodeBoundAliasArgument(context, binding, [&]()
+            {
+                return mangleDependentExpression(context, binding.group.arguments.front()->get_expression(), booleanArgument);
+            });
+            return;
+        }
+        throw UnsupportedItaniumConstruct("Unsupported unbound variable in dependent expression: SgVarRefExp");
+    }
+
+    void integerLiteral(const SgValueExp& value)
+    {
+        std::string literal = extractConstantValue(&value);
+        if (literal.empty())
+            throw std::runtime_error("Dependent decltype integer literal has no value");
+        if (literal.front() == '-')
+            literal = "n" + literal.substr(1);
+        res = "L" + mangleType(context, value.get_type(), true, false) + literal + "E";
+    }
+
+    void handle(const SgIntVal& value)          { integerLiteral(value); }
+    void handle(const SgUnsignedIntVal& value)  { integerLiteral(value); }
+    void handle(const SgLongIntVal& value)      { integerLiteral(value); }
+    void handle(const SgUnsignedLongVal& value) { integerLiteral(value); }
+    void handle(const SgLongLongIntVal& value)  { integerLiteral(value); }
+    void handle(const SgUnsignedLongLongIntVal& value) { integerLiteral(value); }
+    void handle(const SgBoolValExp& value)      { integerLiteral(value); }
+};
+
+std::string
+mangleDependentExpression(ManglingContext& context, sg::NotNull<const SgExpression> expression, bool booleanArgument)
+{
+    return sg::dispatch(DependentExpressionMangler(context, booleanArgument), expression);
+}
+
 struct TypeMangler : sg::DispatchHandler<std::string>
 {
     ManglingContext& context;
@@ -1815,7 +2265,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
 
     void handle(const SgType& n)
     {
-        throw std::runtime_error("Unsupported type in Itanium mangling: " + n.class_name());
+        throw UnsupportedItaniumConstruct("Unsupported type in Itanium mangling: " + n.class_name());
     }
 
     // Builtin types (not substitutable per Itanium ABI)
@@ -1850,7 +2300,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
         // __builtin_va_list. Preserve ExternalMangling's opaque-type identity
         // without claiming to recover a target-specific ABI spelling.
         const std::string name = type.get_name().getString();
-        Rose::Diagnostics::mlog[Sawyer::Message::ERROR]
+        Rose::Diagnostics::mlog[Sawyer::Message::WARN]
             << "Itanium mangling is incomplete for opaque SgTypeDefault"
             << " (name: '" << name << "'): ROSE may lose the concrete type of"
             << " __builtin_va_list used for varargs; returning a ROSE analysis"
@@ -1863,7 +2313,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
         // Unlike its builtin component, a complex type is substitutable.
         // ABI: Builtin Types and Compression (#mangling-builtin, #mangling-compression).
         if (complexType.get_type_kind())
-            throw std::runtime_error("Unsupported complex kind in Itanium mangling");
+            throw UnsupportedItaniumConstruct("Unsupported complex kind in Itanium mangling");
         res = std::string(ABI_COMPLEX) + mangleType(context, complexType.get_base_type(), true, false);
         context.substitutions.add(&complexType);
     }
@@ -1878,16 +2328,122 @@ struct TypeMangler : sg::DispatchHandler<std::string>
     void handle(const SgNonrealType& nonrealType)
     {
         const SgNonrealDecl* nonrealDecl = isSgNonrealDecl(nonrealType.get_declaration());
-        if (!nonrealDecl || !nonrealDecl->get_is_template_param())
-            throw std::runtime_error("Unsupported nonreal type in Itanium mangling");
+        if (!nonrealDecl)
+            throw std::runtime_error("Nonreal type has no declaration in Itanium mangling");
 
-        // EDG stores SgNonrealDecl positions starting at one, whereas the
-        // Itanium T_ spelling represents the first (zero-indexed) parameter.
-        const int position = nonrealDecl->get_template_parameter_position();
-        if (position <= 0)
-            throw std::runtime_error("Invalid template parameter position in Itanium mangling");
+        if (nonrealDecl->get_is_template_param())
+        {
+            // EDG positions start at one; the ABI's T_ is zero-indexed.
+            const int position = nonrealDecl->get_template_parameter_position();
+            if (position <= 0)
+                throw std::runtime_error("Invalid template parameter position in Itanium mangling");
+            // Nonreal declarations have positions local to their parameter
+            // depth. In a partially instantiated member template, outer class
+            // parameters are already concrete in the selected pattern.
+            res = mangleTemplateParameterUse(context, position - 1, false);
+            return;
+        }
 
-        res = mangleTemplateParameterUse(context, position - 1);
+        const std::string name = nonrealDecl->get_name().getString();
+        if (name.empty())
+            throw std::runtime_error("Dependent type has no member name in Itanium mangling");
+
+        const SgDeclarationStatement* templateDecl = nonrealDecl->get_templateDeclaration();
+        const SgScopeStatement* scope = nonrealDecl->get_scope();
+        const SgNonrealDecl* owner = scope ? isSgNonrealDecl(scope->get_parent()) : nullptr;
+        if (nonrealDecl->get_is_class_member() && owner)
+        {
+            // SgDeclarationScope connects a dependent member to its owning
+            // type. A nested type contributes its contents as a name prefix,
+            // without the N/E wrapper; a substituted prefix stays intact.
+            std::string prefixKey;
+            if (templateDecl && !context.buildingDependentTypeKey)
+            {
+                ManglingContext keyContext(context.translationUnit);
+                keyContext.templateParameterPositionOffset = context.templateParameterPositionOffset;
+                keyContext.aliasBindings = context.aliasBindings;
+                keyContext.buildingDependentTypeKey = true;
+                keyContext.substitutions.enabled = false;
+                prefixKey = mangleType(keyContext, owner->get_type(), true, false) + mangleName(name);
+                const auto found = context.substitutions.dependentPrefixEntries.find(prefixKey);
+                if (found != context.substitutions.dependentPrefixEntries.end())
+                {
+                    res = "N" + context.substitutions.encode(found->second)
+                        + mangleTemplateArguments(context, nonrealDecl->get_tpl_args()) + "E";
+                    context.substitutions.add(&nonrealType);
+                    return;
+                }
+            }
+
+            std::string prefix = mangleType(context, owner->get_type(), true, false);
+            if (!prefix.empty() && prefix.front() == 'N' && prefix.back() == 'E')
+                prefix = prefix.substr(1, prefix.size() - 2);
+            prefix += mangleName(name);
+            if (templateDecl)
+            {
+                if (!prefixKey.empty())
+                    context.substitutions.dependentPrefixEntries[prefixKey] = static_cast<int>(context.substitutions.entries.size());
+                context.substitutions.add(static_cast<const SgNode*>(nullptr));
+                prefix += mangleTemplateArguments(context, nonrealDecl->get_tpl_args());
+            }
+            res = "N" + prefix + "E";
+        }
+        else if (templateDecl && !nonrealDecl->get_is_class_member())
+        {
+            // The template-id lives in a synthetic function-pattern scope;
+            // its actual qualification comes from the associated template.
+            const SgScopeStatement* templateScope = templateDecl->get_scope();
+            if (!templateScope)
+                throw UnsupportedItaniumConstruct("Dependent template has no declaration scope in Itanium mangling: " + name);
+            const SgDeclarationStatement* first = templateDecl->get_firstNondefiningDeclaration();
+            const SgNode* templateKey = first ? first : templateDecl;
+            std::string prefixKey;
+            int index = context.substitutions.find(templateKey);
+            if (!context.buildingDependentTypeKey)
+            {
+                ManglingContext keyContext(context.translationUnit);
+                keyContext.substitutions.enabled = false;
+                keyContext.aliasBindings = context.aliasBindings;
+                keyContext.buildingDependentTypeKey = true;
+                prefixKey = mangleNestedEncodedName(keyContext, *templateScope, mangleName(name));
+                const auto found = context.substitutions.dependentPrefixEntries.find(prefixKey);
+                if (found != context.substitutions.dependentPrefixEntries.end())
+                    index = found->second;
+            }
+            if (index >= 0)
+            {
+                // A substitution represents the whole qualified template
+                // prefix. Do not repeat its enclosing namespace here.
+                res = context.substitutions.encode(index)
+                    + mangleTemplateArguments(context, nonrealDecl->get_tpl_args());
+                if (!isSgGlobal(templateScope) && !isDirectStdNamespaceScope(*templateScope))
+                    res = "N" + res + "E";
+            }
+            else if (isDirectStdNamespaceScope(*templateScope) && (name == "allocator" || name == "basic_string"))
+            {
+                res = std::string(name == "allocator" ? ABI_STD_ALLOCATOR : ABI_STD_BASIC_STRING)
+                    + mangleTemplateArguments(context, nonrealDecl->get_tpl_args());
+            }
+            else
+            {
+                auto encodeTemplate = [&]()
+                {
+                    // Register the qualified template prefix before arguments.
+                    // Its semantic key also covers duplicated declarations
+                    // created while parsing the same template in another TU.
+                    if (!prefixKey.empty())
+                        context.substitutions.dependentPrefixEntries[prefixKey] = static_cast<int>(context.substitutions.entries.size());
+                    context.substitutions.add(templateKey);
+                    return mangleName(name) + mangleTemplateArguments(context, nonrealDecl->get_tpl_args());
+                };
+                res = mangleNestedEncodedNameWithCallback(context, *templateScope, encodeTemplate);
+            }
+        }
+        else
+        {
+            throw UnsupportedItaniumConstruct("Missing structured owner for dependent type in Itanium mangling: " + name);
+        }
+        context.substitutions.add(&nonrealType);
     }
 
     // Pointer to member types
@@ -1977,7 +2533,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
     {
         if (withArrayToPointerDecay)
         {
-            // Decay to pointer - don't add to substitution table as it's transformed
+            // Decay to pointer; mangleType registers the adjusted pointer candidate
             sg::NotNull<const SgType> baseType = arrayType.get_base_type();
 
             res = std::string(ABI_POINTER) + mangleType(context, baseType, true, false);
@@ -1985,7 +2541,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
         }
 
         if (arrayType.get_is_variable_length_array())
-            throw std::runtime_error("Itanium mangling does not support variable-length array bounds");
+            throw UnsupportedItaniumConstruct("Itanium mangling does not support variable-length array bounds");
 
         // Mangle as array: A<size>_<element-type>
         std::ostringstream oss;
@@ -2005,7 +2561,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
             {
                 std::string dependentBound = mangleDependentArrayBound(context, indexExpr);
                 if (dependentBound.empty())
-                    throw std::runtime_error("Itanium mangling does not support nonconstant array bounds: " +
+                    throw UnsupportedItaniumConstruct("Itanium mangling does not support nonconstant array bounds: " +
                                              indexExpr->unparseToString());
 
                 oss << dependentBound;
@@ -2081,7 +2637,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
 
                 if (stdAbbrev)
                 {
-                    const CompletedClassTemplateKey completedKey = completedClassTemplateKey(*tmplClass);
+                    const CompletedClassTemplateKey completedKey = completedClassTemplateKey(*tmplClass, context);
                     const int abbrevIndex = context.substitutions.findCompletedClassTemplate(completedKey);
 
                     if (abbrevIndex >= 0)
@@ -2101,7 +2657,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
                 return;
             }
 
-            const int substIndex = context.substitutions.findCompletedClassTemplate(completedClassTemplateKey(*tmplClass));
+            const int substIndex = context.substitutions.findCompletedClassTemplate(completedClassTemplateKey(*tmplClass, context));
             if (substIndex >= 0)
             {
                 res = context.substitutions.encode(substIndex);
@@ -2126,7 +2682,7 @@ struct TypeMangler : sg::DispatchHandler<std::string>
             {
                 if (tmplClass)
                 {
-                    const CompletedClassTemplateKey completedKey = completedClassTemplateKey(*tmplClass);
+                    const CompletedClassTemplateKey completedKey = completedClassTemplateKey(*tmplClass, context);
                     const std::string templateName = tmplClass->get_templateName().getString();
                     if (templateName.empty())
                         throw std::runtime_error("Template instantiation has no template name");
@@ -2149,7 +2705,11 @@ struct TypeMangler : sg::DispatchHandler<std::string>
                 return result;
             };
 
-        res = mangleNestedEncodedNameWithCallback(context, *scope, templInstanceFn);
+        res = mangleNestedEncodedNameWithCallback(context, *scope, templInstanceFn, "", false, classDecl);
+        if (localFunctionScope(getScopeHierarchy(*scope)))
+            res = std::string(ABI_PREFIX) + res;
+        if (isInAnonymousNamespace(scope))
+            res += mangleInternalLinkage(classDecl, true, context.translationUnit);
     }
 
     // Enum types
@@ -2174,8 +2734,30 @@ struct TypeMangler : sg::DispatchHandler<std::string>
             sg::NotNull<const SgScopeStatement> scope = enumDecl->get_scope();
 
             res = mangleNestedName(context, *scope, enumName);
+            if (isInAnonymousNamespace(scope))
+                res += mangleInternalLinkage(enumDecl, true, context.translationUnit);
             context.substitutions.add(&enumType);
         }
+    }
+
+    void handle(const SgDeclType& declType)
+    {
+        const SgExpression* expression = declType.get_base_expression();
+        // Calls use DT (general-expression decltype), not Dt (id/member access).
+        // Keep other dependent expression forms explicit until implemented.
+        if (!expression || !isSgFunctionCallExp(expression))
+            throw UnsupportedItaniumConstruct("Unsupported dependent decltype expression in Itanium mangling: " +
+                                     (expression ? expression->class_name() : std::string("missing expression")));
+        res = "DT" + mangleDependentExpression(context, expression) + "E";
+        context.substitutions.add(&declType);
+    }
+
+    std::string handleAlias(const SgTypedefType& type)
+    {
+        return encodeAlias(context, type, [&]()
+        {
+            return mangleType(context, type.get_base_type(), withReturnType, withArrayToPointerDecay);
+        });
     }
 
     // Typedef types - resolve to canonical type
@@ -2188,11 +2770,71 @@ struct TypeMangler : sg::DispatchHandler<std::string>
     }
 };
 
+// ROSE can create separate type nodes for the same dependent pattern in
+// return and parameter positions. Include wrappers in the semantic identity
+// so repeated const/reference types also use the ABI's completed candidate.
+bool
+containsDependentType(const SgType& type)
+{
+    if (isSgNonrealType(&type) || isSgTemplateType(&type) || isSgDeclType(&type)) return true;
+    if (const auto t = isSgTypedefType(&type)) return containsDependentType(*t->get_base_type());
+    if (const auto t = isSgFunctionType(&type))
+    {
+        if (containsDependentType(*t->get_return_type())) return true;
+        for (const auto argument: t->get_arguments())
+            if (containsDependentType(*argument)) return true;
+    }
+    if (const auto t = isSgModifierType(&type)) return containsDependentType(*t->get_base_type());
+    if (const auto t = isSgPointerType(&type)) return containsDependentType(*t->get_base_type());
+    if (const auto t = isSgReferenceType(&type)) return containsDependentType(*t->get_base_type());
+    if (const auto t = isSgRvalueReferenceType(&type)) return containsDependentType(*t->get_base_type());
+    if (const auto t = isSgArrayType(&type)) return containsDependentType(*t->get_base_type());
+    return false;
+}
+
 std::string
 mangleType(ManglingContext& context, sg::NotNull<const SgType> type, bool withReturnType, bool withArrayToPointerDecay)
 {
-    // Get canonical type (resolve typedefs)
+    if (const auto nonreal = isSgNonrealType(type))
+    {
+        const auto declaration = isSgNonrealDecl(nonreal->get_declaration());
+        const auto binding = boundAliasType(context, declaration);
+        if (binding.found)
+        {
+            if (binding.group.pack || binding.group.arguments.size() != 1 ||
+                binding.group.arguments.front()->get_argumentType() != SgTemplateArgument::type_argument)
+                throw UnsupportedItaniumConstruct("Alias pack requires a direct template argument expansion");
+            return encodeBoundAliasArgument(context, binding, [&]()
+            {
+                return mangleType(context, binding.group.arguments.front()->get_type(), withReturnType, withArrayToPointerDecay);
+            });
+        }
+    }
     sg::NotNull<const SgType> canonicalType = getCanonicalType(type);
+    if (const auto alias = isSgTypedefType(canonicalType))
+    {
+        TypeMangler mangler(context, withReturnType, withArrayToPointerDecay);
+        return mangler.handleAlias(*alias);
+    }
+
+    std::string dependentKey;
+    if (!context.buildingDependentTypeKey &&
+        (containsDependentType(*canonicalType) || (withArrayToPointerDecay && isSgArrayType(canonicalType)) ||
+         (context.structuralSignatureTypes && (isSgPointerType(canonicalType) || isSgModifierType(canonicalType) ||
+          isSgReferenceType(canonicalType) || isSgRvalueReferenceType(canonicalType) || isSgFunctionType(canonicalType)))))
+    {
+        // An uncompressed encoding is a structural key, not source spelling.
+        // Its isolated context cannot consume substitutions in the real name.
+        ManglingContext keyContext(context.translationUnit);
+        keyContext.templateParameterPositionOffset = context.templateParameterPositionOffset;
+        keyContext.aliasBindings = context.aliasBindings;
+        keyContext.buildingDependentTypeKey = true;
+        keyContext.substitutions.enabled = false;
+        dependentKey = mangleType(keyContext, canonicalType, withReturnType, withArrayToPointerDecay);
+        const auto found = context.substitutions.dependentTypeEntries.find(dependentKey);
+        if (found != context.substitutions.dependentTypeEntries.end())
+            return context.substitutions.encode(found->second);
+    }
 
     // Check for type substitution (compression)
     // Per Itanium ABI, we can substitute previously seen non-builtin types
@@ -2206,13 +2848,102 @@ mangleType(ManglingContext& context, sg::NotNull<const SgType> type, bool withRe
         return sg::dispatch(mangler, canonicalType);
     }
 
-    int substIndex = context.substitutions.find(canonicalType);
+    int substIndex = dependentKey.empty() ? context.substitutions.find(canonicalType) : -1;
     if (substIndex >= 0)
         return context.substitutions.encode(substIndex);
 
-    // Use sg::dispatch to handle the type (including builtins)
+    // Use sg::dispatch to handle the type (including builtins).
     TypeMangler mangler(context, withReturnType, withArrayToPointerDecay);
-    return sg::dispatch(mangler, canonicalType);
+    const std::string result = sg::dispatch(mangler, canonicalType);
+    if (!dependentKey.empty())
+    {
+        // Transparent modifiers and parameter adjustments need not register
+        // a candidate for this node. A template parameter may also reuse an
+        // earlier candidate registered while encoding an expression.
+        int index = !context.substitutions.entries.empty() && context.substitutions.entries.back().node == canonicalType
+                    ? static_cast<int>(context.substitutions.entries.size() - 1) : -1;
+        if (const auto nonrealType = isSgNonrealType(canonicalType))
+        {
+            const auto declaration = isSgNonrealDecl(nonrealType->get_declaration());
+            if (declaration && declaration->get_is_template_param())
+                index = context.substitutions.findTemplateParameter(declaration->get_template_parameter_position() - 1);
+        }
+        if (withArrayToPointerDecay && isSgArrayType(canonicalType))
+        {
+            // Parameter adjustment creates a pointer candidate rather than an
+            // array candidate. Repeated adjusted arrays share that pointer key.
+            index = static_cast<int>(context.substitutions.entries.size());
+            context.substitutions.add(static_cast<const SgNode*>(nullptr));
+        }
+        if (index >= 0)
+            context.substitutions.dependentTypeEntries[dependentKey] = index;
+    }
+    return result;
+}
+
+// Source provenance is a best-effort discriminator for overloads whose
+// concrete signatures coincide. It is independent of the internal-linkage TU.
+std::string
+templateOriginExtension(const SgFunctionDeclaration* pattern)
+{
+    if (!pattern) return {};
+    const SgDeclarationStatement* first = pattern->get_firstNondefiningDeclaration();
+    const SgDeclarationStatement* candidates[] = {first, pattern, pattern->get_definingDeclaration()};
+    for (const auto candidate: candidates)
+    {
+        const auto info = candidate ? candidate->get_file_info() : nullptr;
+        if (!info || info->isCompilerGenerated() || info->isFrontendSpecific() || info->get_line() <= 0)
+            continue;
+        const std::string filename = info->get_filenameString();
+        if (filename.empty() || filename == "compilerGenerated" || filename == "NULL_FILE" || filename == "transformation") continue;
+        const std::string origin = Rose::Source::Analysis::mangleFilename(filename) + "_" +
+                                   std::to_string(info->get_line()) + "_" + std::to_string(info->get_col());
+        return "_Rtemplate_origin_" + std::to_string(origin.size()) + "_" + origin;
+    }
+    return {};
+}
+
+std::string
+mangleSignatureWithConcreteFallback(ManglingContext& prefixContext, const SgFunctionDeclaration& function)
+{
+    // Mutations made while trying the dependent signature must not escape on
+    // failure. The prefix remains complete; no unfinished type text is reused.
+    ManglingContext signatureContext(prefixContext);
+    try
+    {
+        return mangleTemplateFunctionSignature(signatureContext, function);
+    }
+    catch (const UnsupportedItaniumConstruct& error)
+    {
+        if (!isSgTemplateInstantiationFunctionDecl(&function) && !isSgTemplateInstantiationMemberFunctionDecl(&function))
+            throw;
+        ManglingContext concreteContext(prefixContext.translationUnit);
+        concreteContext.structuralSignatureTypes = true;
+        const SgFunctionType* type = function.get_type();
+        if (!type)
+            throw std::runtime_error("Concrete signature fallback has no function type");
+        std::string concrete;
+        if (const auto member = isSgMemberFunctionType(type))
+            concrete = mangleMemberFunctionCvQualifiers(*member);
+        // Any error here propagates; this encoding has no recursive fallback.
+        concrete += mangleType(concreteContext, type, true, false);
+        const SgFunctionDeclaration* pattern = getTemplatePatternDeclaration(function);
+        const std::string origin = templateOriginExtension(pattern);
+        const std::string result = "_Rconcrete_signature_" + std::to_string(concrete.size()) + "_" + concrete + origin;
+        const auto first = pattern ? isSgFunctionDeclaration(pattern->get_firstNondefiningDeclaration()) : nullptr;
+        const SgFunctionDeclaration* warningKey = first ? first : (pattern ? pattern : &function);
+        if (concreteFallbackWarnings[warningKey].insert(error.what()).second)
+        {
+            Rose::Diagnostics::mlog[Sawyer::Message::WARN]
+                << "Itanium mangling is incomplete for " << function.get_name().getString()
+                << ": " << error.what() << "; using ROSE concrete-signature extension " << result;
+            if (origin.empty())
+                Rose::Diagnostics::mlog[Sawyer::Message::WARN]
+                    << "; template source origin is unavailable, so equal concrete signatures can collide";
+            Rose::Diagnostics::mlog[Sawyer::Message::WARN] << "\n";
+        }
+        return result;
+    }
 }
 
 } // anonymous namespace
@@ -2227,7 +2958,7 @@ namespace Rose::Source::Analysis
 namespace {
 
 std::string
-mangleDeclaration(const SgDeclarationStatement& n, bool withUniqueMain)
+mangleDeclaration(const SgDeclarationStatement& n, bool withUniqueMain, const SgSourceFile* translationUnit)
 {
     std::string result;
 
@@ -2252,7 +2983,7 @@ mangleDeclaration(const SgDeclarationStatement& n, bool withUniqueMain)
         result = "main";
 
         if (withUniqueMain)
-            result += mangleInternalLinkage(&n, true);
+            result += mangleInternalLinkage(&n, true, translationUnit);
 
         return result;
     }
@@ -2283,7 +3014,7 @@ mangleDeclaration(const SgDeclarationStatement& n, bool withUniqueMain)
             if (isStaticFunction(*funcDecl))
             {
                 sg::NotNull<const SgFunctionDeclaration> origDecl = isSgFunctionDeclaration(&n);
-                result += mangleInternalLinkage(origDecl, true);
+                result += mangleInternalLinkage(origDecl, true, translationUnit);
             }
 
             return result;
@@ -2309,7 +3040,7 @@ mangleDeclaration(const SgDeclarationStatement& n, bool withUniqueMain)
             const bool internal = isStaticFunction(*funcDecl) ||
                                   isInAnonymousNamespace(funcDecl->get_scope());
             if (internal)
-                result += mangleInternalLinkage(origDecl, true);
+                result += mangleInternalLinkage(origDecl, true, translationUnit);
             return result;
         }
 
@@ -2331,54 +3062,60 @@ mangleDeclaration(const SgDeclarationStatement& n, bool withUniqueMain)
         if (hasLocalLinkage && isGlobalScope)
             oss << ABI_LOCAL_LINKAGE;
 
-        ManglingContext context;
+        ManglingContext context(translationUnit);
 
         // Pass localLinkage flag to mangleQualifiedName
         oss << mangleQualifiedName(context, *funcDecl, hasLocalLinkage);
 
         // Add parameter types. Function template instantiations include the
         // dependent return type in the function type encoding.
-        oss << mangleTemplateFunctionSignature(context, *funcDecl);
+        oss << mangleSignatureWithConcreteFallback(context, *funcDecl);
 
         // ROSE Extension: Add filename suffix for entities with internal linkage
         // Format: _R<mangled_filename>
         // This extends the Itanium ABI to provide unique names across translation units
-        // The linkage helper resolves synthesized declarations through their
-        // defining declaration, or the template pattern when necessary.
+        // Ownership was resolved from the original caller before choosing a
+        // canonical declaration. Physical header locations do not identify a TU.
         if (hasLocalLinkage || inAnonNS)
-            oss << mangleInternalLinkage(origDecl, true);
+            oss << mangleInternalLinkage(origDecl, true, translationUnit);
 
         result = oss.str();
     } else if (isSgNamespaceDeclarationStatement(decl)) {
         // Namespace declarations have no linker spelling.  They nevertheless
         // carry a distinct ExternalMangling identity (notably for reopening
         // and anonymous namespaces), so expose that through the ROSE domain.
-        result = mangleRoseExternalDeclarationIdentity(*decl, "namespace");
-    } else if (isSgClassDeclaration(decl)) {
+        result = mangleRoseExternalDeclarationIdentity(*decl, "namespace", translationUnit);
+    } else if (const SgClassDeclaration* classDecl = isSgClassDeclaration(decl)) {
+        if (localFunctionScope(getScopeHierarchy(*classDecl->get_scope())))
+        {
+            ManglingContext context(translationUnit);
+            return mangleType(context, classDecl->get_type(), true, false);
+        }
         // A named class's type continues to use the normal Itanium type
         // encoding.  This declaration result represents the broader ROSE AST
         // identity, for which the ABI has no standalone symbol.
         const char* category = isSgTemplateInstantiationDecl(decl)
                                   ? "template_instantiation"
                                   : (isSgTemplateClassDeclaration(decl) ? "template_class" : "class");
-        result = mangleRoseExternalDeclarationIdentity(*decl, category);
+        result = mangleRoseExternalDeclarationIdentity(*decl, category, translationUnit);
     } else if (isSgEnumDeclaration(decl)) {
-        result = mangleRoseExternalDeclarationIdentity(*decl, "enum");
+        result = mangleRoseExternalDeclarationIdentity(*decl, "enum", translationUnit);
     } else if (isSgTypedefDeclaration(decl)) {
-        result = mangleRoseExternalDeclarationIdentity(*decl, "typedef");
+        result = mangleRoseExternalDeclarationIdentity(*decl, "typedef", translationUnit);
     } else if (isSgTemplateInstantiationDirectiveStatement(decl)) {
-        result = mangleRoseExternalDeclarationIdentity(*decl, "template_instantiation_directive");
+        result = mangleRoseExternalDeclarationIdentity(*decl, "template_instantiation_directive", translationUnit);
     } else {
-        throw std::runtime_error("Unsupported declaration type for mangling");
+        throw UnsupportedItaniumConstruct("Unsupported declaration type for mangling");
     }
 
     return result;
 }
 
 std::string
-mangleTypeName(const SgType& n, bool withReturnType, bool withArrayToPointerDecay)
+mangleTypeName(const SgType& n, bool withReturnType, bool withArrayToPointerDecay,
+               const SgSourceFile* translationUnit)
 {
-    ManglingContext context;
+    ManglingContext context(translationUnit);
     return mangleType(context, &n, withReturnType, withArrayToPointerDecay);
 }
 
@@ -2388,8 +3125,9 @@ mangleTypeName(const SgType& n, bool withReturnType, bool withArrayToPointerDeca
 const std::string&
 itaniumName(const SgDeclarationStatement& n, bool withUniqueMain)
 {
-    return cachedItaniumName(n, withUniqueMain ? 1 : 0,
-                             [&]() { return mangleDeclaration(n, withUniqueMain); });
+    const auto translationUnit = inferTranslationUnit(n);
+    return cachedItaniumName(n, withUniqueMain ? 1 : 0, translationUnit,
+                             [&]() { return mangleDeclaration(n, withUniqueMain, translationUnit); });
 }
 
 // Declaration mangling - pointer version (delegates to reference version)
@@ -2407,8 +3145,9 @@ const std::string&
 itaniumName(const SgType& n, bool withReturnType, bool withArrayToPointerDecay)
 {
     const int flags = (withReturnType ? 1 : 0) | (withArrayToPointerDecay ? 2 : 0);
-    return cachedItaniumName(n, flags,
-                             [&]() { return mangleTypeName(n, withReturnType, withArrayToPointerDecay); });
+    const auto translationUnit = inferTranslationUnit(n);
+    return cachedItaniumName(n, flags, translationUnit,
+                             [&]() { return mangleTypeName(n, withReturnType, withArrayToPointerDecay, translationUnit); });
 }
 
 // Type mangling - pointer version (delegates to reference version)
@@ -2425,12 +3164,12 @@ namespace
 {
 
 std::string
-mangleInitializedName(const SgInitializedName& n)
+mangleInitializedName(const SgInitializedName& n, const SgSourceFile* translationUnit)
 {
     if (isSgCtorInitializerList(n.get_parent()))
         throw std::runtime_error("Cannot mangle constructor-initializer target");
 
-    ManglingContext context;
+    ManglingContext context(translationUnit);
 
     std::string name = n.get_name().getString();
     sg::NotNull<const SgScopeStatement> scope = n.get_scope();
@@ -2445,7 +3184,7 @@ mangleInitializedName(const SgInitializedName& n)
         {
             const SgInitializedNamePtrList& names = parameters->get_args();
             if (std::find(names.begin(), names.end(), &n) != names.end())
-                return mangleRoseParameterIdentity(n, *function);
+                return mangleRoseParameterIdentity(n, *function, translationUnit);
         }
     }
 
@@ -2453,11 +3192,8 @@ mangleInitializedName(const SgInitializedName& n)
         // Fields have no independent ABI symbol, but their class-qualified
         // spelling is stable across the syntax-oriented member declarations
         // that ROSE can create (including static-member definitions).
-        return std::string(ABI_PREFIX) + mangleNestedName(context, *scope, name);
-
-    // Condition 1: Check for C language source file
-    if (SageInterface::is_C_language())
-        return name;
+        return std::string(ABI_PREFIX) + mangleNestedName(context, *scope, name) +
+               (isInAnonymousNamespace(scope) ? mangleInternalLinkage(&n, true, translationUnit) : "");
 
     // Condition 2: Check for C linkage (extern "C") - variables
     // NOTE: ROSE doesn't propagate extern "C" linkage to SgVariableDeclaration
@@ -2478,8 +3214,14 @@ mangleInitializedName(const SgInitializedName& n)
         return ( std::string(ABI_PREFIX)
                + ITANIUM_ROSE_EXT
                + "local_external_"
-               + roseIdentityToken(Rose::Source::Analysis::mangle(&n))
+               + roseIdentityToken(mangleExternalIdentity(&n, translationUnit))
                );
+
+    // Condition 1: Check for C language source file
+    if (SageInterface::is_C_language()) {
+        const auto variable = isSgVariableDeclaration(n.get_parent());
+        return name + (isStaticVariable(variable) ? mangleInternalLinkage(&n, true, translationUnit) : "");
+    }
 
     // TODO(itanium-review): a non-static variable at global scope has no mangling in the ABI: its
     //   symbol is the plain identifier x, and only namespace/class members are _ZN..E.  A static
@@ -2512,7 +3254,7 @@ mangleInitializedName(const SgInitializedName& n)
     // Format: _R<mangled_filename>
     // This extends the Itanium ABI to provide unique names for static symbols
     if ((hasLocalLinkage || inAnonNS) && varDecl)
-        oss << mangleInternalLinkage(varDecl, true);
+        oss << mangleInternalLinkage(varDecl, true, translationUnit);
 
     return oss.str();
 }
@@ -2523,7 +3265,8 @@ mangleInitializedName(const SgInitializedName& n)
 const std::string&
 itaniumName(const SgInitializedName& n)
 {
-    return cachedItaniumName(n, 0, [&]() { return mangleInitializedName(n); });
+    const auto translationUnit = inferTranslationUnit(n);
+    return cachedItaniumName(n, 0, translationUnit, [&]() { return mangleInitializedName(n, translationUnit); });
 }
 
 // InitializedName mangling - pointer version (delegates to reference version)
@@ -2536,10 +3279,56 @@ itaniumName(const SgInitializedName* n)
     return itaniumName(*n);
 }
 
+const std::string&
+itaniumName(const SgDeclarationStatement& n, const SgSourceFile& translationUnit, bool withUniqueMain)
+{
+    return cachedItaniumName(n, withUniqueMain ? 1 : 0, &translationUnit,
+                            [&]() { return mangleDeclaration(n, withUniqueMain, &translationUnit); });
+}
+
+const std::string&
+itaniumName(const SgDeclarationStatement* n, const SgSourceFile& translationUnit, bool withUniqueMain)
+{
+    if (!n)
+        throw std::runtime_error("Cannot mangle a null node");
+    return itaniumName(*n, translationUnit, withUniqueMain);
+}
+
+const std::string&
+itaniumName(const SgType& n, const SgSourceFile& translationUnit, bool withReturnType, bool withArrayToPointerDecay)
+{
+    return cachedItaniumName(n, (withReturnType ? 1 : 0) | (withArrayToPointerDecay ? 2 : 0), &translationUnit,
+                            [&]() { return mangleTypeName(n, withReturnType, withArrayToPointerDecay, &translationUnit); });
+}
+
+const std::string&
+itaniumName(const SgType* n, const SgSourceFile& translationUnit, bool withReturnType, bool withArrayToPointerDecay)
+{
+    if (!n)
+        throw std::runtime_error("Cannot mangle a null node");
+    return itaniumName(*n, translationUnit, withReturnType, withArrayToPointerDecay);
+}
+
+const std::string&
+itaniumName(const SgInitializedName& n, const SgSourceFile& translationUnit)
+{
+    return cachedItaniumName(n, 0, &translationUnit,
+                            [&]() { return mangleInitializedName(n, &translationUnit); });
+}
+
+const std::string&
+itaniumName(const SgInitializedName* n, const SgSourceFile& translationUnit)
+{
+    if (!n)
+        throw std::runtime_error("Cannot mangle a null node");
+    return itaniumName(*n, translationUnit);
+}
+
 void
 clearItaniumNameCache()
 {
     mangleCache.clear();
+    concreteFallbackWarnings.clear();
 }
 
 std::string

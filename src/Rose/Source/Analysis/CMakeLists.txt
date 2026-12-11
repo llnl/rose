@@ -8,7 +8,9 @@ add_library(roseSourceAnalysis OBJECT
   CppLayoutAnalysis.C
   CppSpecialMemberAnalysis.C
   ExternalMangling.C
-  ItaniumMangling.C)
+  ItaniumMangling.C
+  ManglingTranslationUnit.C
+  ManglingTranslationUnit.h)
 
 add_dependencies(roseSourceAnalysis rosetta_generated)
 
@@ -21,4 +23,5 @@ install(FILES
   CppSpecialMemberAnalysis.h
   ExternalMangling.h
   ItaniumMangling.h
+  ManglingTranslationUnit.h
   DESTINATION ${INCLUDE_INSTALL_DIR}/Rose/Source/Analysis)
